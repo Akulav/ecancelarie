@@ -191,6 +191,8 @@ module.exports = function registerMcp(app, h) {
       for (const f of list) {
         const name = str(path.basename(String(f?.name ?? '')), 200);
         if (!name) throw fail(400, 'Fiecare fișier are nevoie de un nume (cu extensie, ex. „raport.docx”).');
+        // aceleași tipuri interzise ca la încărcarea din pagină (programe și scripturi)
+        if (h.BLOCKED_EXT.has(path.extname(name).toLowerCase())) throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
         let data;
         if (typeof f.content_base64 === 'string') data = Buffer.from(f.content_base64, 'base64');
         else if (typeof f.text === 'string') data = Buffer.from(f.text, 'utf8');

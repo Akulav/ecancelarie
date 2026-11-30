@@ -181,6 +181,34 @@ addColumn('documents', 'sign_reminded', "TEXT NOT NULL DEFAULT ''");
 // pachet de documente legate (ex. o anexă semnată de alte persoane): același bundle_id = același pachet
 addColumn('documents', 'bundle_id', 'INTEGER');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_bundle ON documents(bundle_id)');
+// Indexuri pentru căutările frecvente (fișierele unui document, documentele de semnat ale unui utilizator,
+// filtrele după etichetă / compartiment / persoană, sesiunile, curățarea jurnalului). Fără ele, fiecare
+// interogare parcurgea întregul tabel.
+db.exec(`
+CREATE INDEX IF NOT EXISTS idx_files_document ON document_files(document_id);
+CREATE INDEX IF NOT EXISTS idx_signers_user ON document_signers(user_id, signed_at);
+CREATE INDEX IF NOT EXISTS idx_document_tags_tag ON document_tags(tag_id);
+CREATE INDEX IF NOT EXISTS idx_document_units_unit ON document_units(unit_id);
+CREATE INDEX IF NOT EXISTS idx_document_users_user ON document_users(user_id);
+CREATE INDEX IF NOT EXISTS idx_documents_created_by ON documents(created_by);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+CREATE INDEX IF NOT EXISTS idx_absences_substitute ON absences(substitute_id);
+CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at);
+`);
+
+// Jurnalul de audit este un lanț: fiecare înregistrare păstrează amprenta (SHA-256) celei dinainte și pe a ei.
+// O înregistrare modificată sau ștearsă din mijlocul jurnalului (de exemplu direct în fișierul bazei de date)
+// rupe lanțul, iar pagina Jurnal o arată. Înregistrările vechi, de dinainte de lanț, rămân fără amprentă.
+addColumn('audit_log', 'prev_hash', "TEXT NOT NULL DEFAULT ''");
+addColumn('audit_log', 'hash', "TEXT NOT NULL DEFAULT ''");
+// Înregistrările de azi nu se pot șterge nici din afara aplicației (curățarea se oprește la ziua de ieri).
+db.exec(`
+CREATE TRIGGER IF NOT EXISTS audit_log_keep_today BEFORE DELETE ON audit_log
+WHEN OLD.at >= date('now')
+BEGIN SELECT RAISE(ABORT, 'Înregistrările de azi din jurnalul de audit nu pot fi șterse.'); END;
+`);
+
 db.exec(`
 -- documentele marcate cu stea de fiecare utilizator
 CREATE TABLE IF NOT EXISTS document_favorites (

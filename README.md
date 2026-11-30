@@ -212,6 +212,12 @@ fișier descărcat, refuzul încărcărilor neautorizate înainte de a scrie pe 
 de semnare la 5 minute. Datele contului dispar din pagină imediat la ieșire sau la expirarea sesiunii. Schimbul cu
 editorul de documente este semnat (JWT): configurația, linkurile temporare spre fișiere și salvările.
 
+Jurnalul de audit este un lanț de amprente (SHA-256): fiecare înregistrare o conține pe a celei dinainte, așa că o
+înregistrare modificată sau ștearsă din mijloc, chiar direct în fișierul bazei de date, apare pe pagina Jurnal.
+Înregistrările de azi nu se pot șterge nici din afara aplicației. Un fișier se deschide în browser doar dacă și
+conținutul (nu doar numele) este PDF, PNG sau JPEG. Programele și scripturile (.exe, .msi, .bat, .ps1, .js, .vbs…)
+nu se pot încărca.
+
 De asigurat la instalare:
 
 - **HTTPS obligatoriu**, printr-un proxy (aplicația vorbește doar HTTP). Proxy-ul de pe aceeași mașină este recunoscut

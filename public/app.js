@@ -3095,7 +3095,7 @@ const yesterday = () => {
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 };
 const AuditView = {
-  data: () => ({ rows: [], total: 0, oldest: null, retention: 90, q: '', until: yesterday(), busy: false, loaded: false }),
+  data: () => ({ rows: [], total: 0, oldest: null, retention: 90, integrity: null, q: '', until: yesterday(), busy: false, loaded: false }),
   computed: {
     shown() {
       const q = this.q.trim().toLowerCase();
@@ -3108,7 +3108,7 @@ const AuditView = {
     async load() {
       await run(async () => {
         const r = await api('/api/admin/audit');
-        Object.assign(this, { rows: r.rows, total: r.total, oldest: r.oldest, retention: r.retentionDays });
+        Object.assign(this, { rows: r.rows, total: r.total, oldest: r.oldest, retention: r.retentionDays, integrity: r.integrity || null });
       });
       this.loaded = true;
     },
@@ -3141,6 +3141,10 @@ const AuditView = {
         <p class="muted page-sub">
           Autentificări, descărcări, semnări și modificări. {{ total }} înregistrări<template v-if="oldest">, începând cu {{ fmtDateTime(oldest) }}</template><template v-if="total > rows.length"> (sunt afișate ultimele {{ rows.length }})</template>.
           Înregistrările mai vechi de {{ retention }} de zile se șterg automat.
+        </p>
+        <p v-if="integrity" class="audit-integrity" :class="integrity.ok ? 'ok' : 'bad'" role="status">
+          <template v-if="integrity.ok">Jurnal intact: {{ integrity.checked }} înregistrări verificate în lanț<template v-if="integrity.legacy">, {{ integrity.legacy }} mai vechi, de dinainte de lanț, fără amprentă</template>.</template>
+          <template v-else>Atenție: jurnalul a fost modificat în afara aplicației ({{ integrity.reason }}, înregistrarea #{{ integrity.brokenAt }}).</template>
         </p>
       </div>
       <div class="head-actions">

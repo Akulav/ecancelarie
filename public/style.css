@@ -12,16 +12,17 @@
 :root {
   color-scheme: light;
   --font: "Geist", "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, Roboto, "Noto Sans", Arial, sans-serif;
-  --ring: 0 0 0 3px rgba(29,78,137,.18);
-  --bg: #f3f5f8;
+  /* paleta comună a aplicațiilor Akulav (auto-node): fundal gri-albăstrui, accent albastru */
+  --ring: 0 0 0 3px rgba(45,111,232,.22);
+  --bg: #f4f6fa;
   --surface: #ffffff;
-  --border: #dde2ea;
-  --text: #1b2430;
-  --muted: #667085;
-  --accent: #1d4e89;
-  --accent-dark: #163c6a;
-  --accent-soft: #e8eff8;
-  --danger: #b42318;
+  --border: #e0e4ec;
+  --text: #141821;
+  --muted: #5c6475;
+  --accent: #2d6fe8;
+  --accent-dark: #2259c4;
+  --accent-soft: #e8f0fd;
+  --danger: #d70015;
   --radius: 10px;
 }
 
@@ -121,16 +122,16 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --ring: 0 0 0 3px rgba(91,150,222,.35);
-  --bg: #0f141b;
-  --surface: #171d26;
-  --border: #2b3441;
-  --text: #e3e8ef;
-  --muted: #98a2b3;
-  --accent: #3d7cc9;
-  --accent-dark: #4b8bd8;
-  --accent-soft: #1b2b42;
-  --danger: #f0716a;
+  --ring: 0 0 0 3px rgba(91,157,255,.35);
+  --bg: #0a0c11;
+  --surface: #13161d;
+  --border: #262b36;
+  --text: #f2f4f8;
+  --muted: #9aa1b0;
+  --accent: #5b9dff;
+  --accent-dark: #7cb1ff;
+  --accent-soft: #16233a;
+  --danger: #ff6961;
   --xb-9db9dc: #34475e;
   --xb-b9c4d3: #3a424d;
   --xb-b9c8dc: #343f4e;
@@ -178,7 +179,7 @@
   --xb-fff8e6: #392e13;
   --xb-fff8eb: #362912;
   --xb-fffaf1: #322611;
-  --xb-ffffff: #1c1c1c;
+  --xb-ffffff: #13161d;
   --xt-05603a: #87f5c7;
   --xt-12b76a: #5cefaa;
   --xt-344054: #a4b1c7;
@@ -195,16 +196,16 @@
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
     color-scheme: dark;
-    --ring: 0 0 0 3px rgba(91,150,222,.35);
-    --bg: #0f141b;
-    --surface: #171d26;
-    --border: #2b3441;
-    --text: #e3e8ef;
-    --muted: #98a2b3;
-    --accent: #3d7cc9;
-    --accent-dark: #4b8bd8;
-    --accent-soft: #1b2b42;
-    --danger: #f0716a;
+    --ring: 0 0 0 3px rgba(91,157,255,.35);
+    --bg: #0a0c11;
+    --surface: #13161d;
+    --border: #262b36;
+    --text: #f2f4f8;
+    --muted: #9aa1b0;
+    --accent: #5b9dff;
+    --accent-dark: #7cb1ff;
+    --accent-soft: #16233a;
+    --danger: #ff6961;
     --xb-9db9dc: #34475e;
     --xb-b9c4d3: #3a424d;
     --xb-b9c8dc: #343f4e;
@@ -252,7 +253,7 @@
     --xb-fff8e6: #392e13;
     --xb-fff8eb: #362912;
     --xb-fffaf1: #322611;
-    --xb-ffffff: #1c1c1c;
+    --xb-ffffff: #13161d;
     --xt-05603a: #87f5c7;
     --xt-12b76a: #5cefaa;
     --xt-344054: #a4b1c7;
@@ -1233,3 +1234,8 @@ a.btn { text-decoration: none; }
   :root:not([data-theme="light"]) ::placeholder { color: #6b7689; }
   :root:not([data-theme="light"]) .modal, :root:not([data-theme="light"]) .card { box-shadow: 0 1px 0 rgba(255,255,255,.03) inset, 0 10px 30px rgba(0,0,0,.35); }
 }
+
+/* jurnal de audit: rezultatul verificării lanțului de amprente */
+.audit-integrity { margin: 6px 0 0; padding: 6px 10px; border-radius: var(--radius); font-size: 13px; display: inline-block; }
+.audit-integrity.ok { background: var(--xb-ecfdf3); color: var(--xt-05603a); }
+.audit-integrity.bad { background: var(--xb-fef3f2); color: var(--danger); font-weight: 600; }

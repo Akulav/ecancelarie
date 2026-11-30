@@ -147,15 +147,49 @@ const isHttps = (req) => req.protocol === 'https' || req.headers['x-forwarded-pr
 
 // Jurnal de audit: cine, ce și când. Nu se șterge la import și nu poate fi modificat din interfață.
 const AUDIT_RETENTION_DAYS = 90;
-const auditInsert = db.prepare('INSERT INTO audit_log (username, ip, action, details) VALUES (?, ?, ?, ?)');
+// Fiecare înregistrare intră în lanț (vezi db.js): amprenta ei acoperă ora, utilizatorul, IP-ul, acțiunea,
+// detaliile și amprenta înregistrării anterioare.
+const auditLast = db.prepare("SELECT hash FROM audit_log WHERE hash <> '' ORDER BY id DESC LIMIT 1");
+const auditInsertRow = db.prepare('INSERT INTO audit_log (at, username, ip, action, details, prev_hash, hash) VALUES (?, ?, ?, ?, ?, ?, ?)');
+const auditHash = (prev, r) => sha([prev, r.at, r.username, r.ip, r.action, r.details].join('\n'));
+function auditAppend(username, ip, action, details) {
+  // aceeași formă ca datetime('now') din SQLite (UTC), ca ora să fie comparabilă cu înregistrările vechi
+  const at = new Date().toISOString().slice(0, 19).replace('T', ' ');
+  const row = { at, username: String(username || ''), ip: String(ip || ''), action: String(action), details: String(details || '') };
+  // citirea amprentei anterioare și inserarea sunt sincrone (node:sqlite), deci nicio altă cerere nu se poate
+  // intercala între ele; o tranzacție nu este necesară (și n-ar merge: audit() se apelează și din tranzacții)
+  const prev = auditLast.get()?.hash || '';
+  auditInsertRow.run(row.at, row.username, row.ip, row.action, row.details, prev, auditHash(prev, row));
+}
+const auditInsert = { run: (username, ip, action, details) => auditAppend(username, ip, action, details) };
 function audit(req, action, details = '', username) {
   try {
     // acțiunile făcute de un asistent AI (MCP) poartă și numele jetonului folosit
     const via = req.viaToken ? ` [AI: ${req.viaToken}]` : '';
-    auditInsert.run(username || req.user?.username || '', req.ip || '', action, (String(details).slice(0, 480) + via).slice(0, 500));
+    auditAppend(username || req.user?.username || '', req.ip || '', action, (String(details).slice(0, 480) + via).slice(0, 500));
   } catch (e) {
     req.log.error(e);
   }
+}
+
+// Verifică lanțul jurnalului: fiecare amprentă se recalculează, iar fiecare înregistrare trebuie să se lege de cea
+// dinaintea ei. Ștergerea celor mai vechi înregistrări (curățarea) nu rupe lanțul; o modificare sau o ștergere
+// din mijloc, da. Înregistrările de dinainte de lanț (fără amprentă) nu se pot verifica și se numără separat.
+function verifyAudit() {
+  let prev = null;
+  let checked = 0;
+  let legacy = 0;
+  for (const r of db.prepare('SELECT id, at, username, ip, action, details, prev_hash, hash FROM audit_log ORDER BY id').iterate()) {
+    if (!r.hash) {
+      legacy++;
+      continue;
+    }
+    if (auditHash(r.prev_hash, r) !== r.hash) return { ok: false, checked, legacy, brokenAt: r.id, reason: 'înregistrare modificată' };
+    if (prev !== null && r.prev_hash !== prev) return { ok: false, checked, legacy, brokenAt: r.id, reason: 'înregistrare lipsă înaintea acesteia' };
+    prev = r.hash;
+    checked++;
+  }
+  return { ok: true, checked, legacy };
 }
 
 async function requireUser(req, reply) {
@@ -328,6 +362,10 @@ function fileHash(stored) {
   });
 }
 
+// Programe și scripturi: nu au ce căuta într-un sistem de documente, iar un astfel de fișier descărcat de pe un
+// server intern de încredere este exact ce ar folosi un atacator.
+const BLOCKED_EXT = new Set(['.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.cpl', '.jar', '.reg', '.dll', '.sh']);
+
 // Citește formularul multipart: câmpul „data” (JSON) și fișierele, scrise direct pe disc.
 async function readUploads(req) {
   let data = null;
@@ -339,8 +377,13 @@ async function readUploads(req) {
           part.file.resume();
           continue;
         }
+        const name = str(path.basename(part.filename), 200) || 'fisier';
+        if (BLOCKED_EXT.has(path.extname(name).toLowerCase())) {
+          part.file.resume();
+          throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
+        }
         const stored = crypto.randomBytes(16).toString('hex');
-        saved.push({ stored, name: str(path.basename(part.filename), 200) || 'fisier', size: 0 });
+        saved.push({ stored, name, size: 0 });
         await pipeline(part.file, fs.createWriteStream(path.join(UPLOAD_DIR, stored)));
         if (part.file.truncated) throw fail(413, 'Fișierul depășește limita de 50 MB.');
         saved[saved.length - 1].size = fs.statSync(path.join(UPLOAD_DIR, stored)).size;
@@ -612,6 +655,50 @@ const mcpEnabled = () => db.prepare("SELECT value FROM settings WHERE key = 'mcp
 const MAX_TOKENS_PER_USER = 10;
 
 const INLINE_TYPES = { '.pdf': 'application/pdf', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg' };
+// Primii octeți ai fiecărui tip deschis în browser: un fișier se deschide în browser doar dacă și conținutul,
+// nu doar numele, este într-adevăr PDF, PNG sau JPEG. Altfel se descarcă.
+const MAGIC = { 'application/pdf': [0x25, 0x50, 0x44, 0x46], 'image/png': [0x89, 0x50, 0x4e, 0x47], 'image/jpeg': [0xff, 0xd8, 0xff] };
+function contentMatches(file, type) {
+  const want = MAGIC[type];
+  if (!want) return false;
+  const buf = Buffer.alloc(want.length);
+  const fd = fs.openSync(file, 'r');
+  try {
+    fs.readSync(fd, buf, 0, want.length, 0);
+  } finally {
+    fs.closeSync(fd);
+  }
+  return want.every((b, i) => buf[i] === b);
+}
+const disposition = (kind, name) => `${kind}; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+
+/**
+ * Trimite un fișier încărcat. Acceptă cereri parțiale (Range): vizualizatorul PDF al browserului cere fișierele
+ * mari pe bucăți, așa că prima pagină apare fără să aștepte tot fișierul. Întoarce `true` pentru cererea care
+ * începe fișierul (cea care merită consemnată în jurnal), `false` pentru bucățile următoare.
+ */
+function sendStored(req, reply, file, name, { inline = false } = {}) {
+  const size = fs.statSync(file).size;
+  const type = inline ? INLINE_TYPES[path.extname(name).toLowerCase()] : null;
+  const showInline = !!type && !req.query.download && contentMatches(file, type);
+  reply.type(showInline ? type : 'application/octet-stream').header('Content-Disposition', disposition(showInline ? 'inline' : 'attachment', name));
+  reply.header('Accept-Ranges', 'bytes');
+  const m = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ''));
+  if (!m || size === 0 || (m[1] === '' && m[2] === '')) {
+    reply.header('Content-Length', size);
+    reply.send(fs.createReadStream(file));
+    return true;
+  }
+  const start = m[1] === '' ? Math.max(0, size - Number(m[2])) : Number(m[1]);
+  const end = m[1] !== '' && m[2] !== '' ? Math.min(Number(m[2]), size - 1) : size - 1;
+  if (start >= size || start > end) {
+    reply.code(416).header('Content-Range', `bytes */${size}`).send();
+    return false;
+  }
+  reply.code(206).header('Content-Range', `bytes ${start}-${end}/${size}`).header('Content-Length', end - start + 1);
+  reply.send(fs.createReadStream(file, { start, end }));
+  return start === 0;
+}
 const isPdf = (name) => path.extname(name).toLowerCase() === '.pdf';
 
 // ---------- pluginuri ----------
@@ -1370,6 +1457,7 @@ app.register(async (app) => {
     total: db.prepare('SELECT COUNT(*) AS n FROM audit_log').get().n,
     oldest: db.prepare('SELECT MIN(at) AS at FROM audit_log').get().at,
     retentionDays: AUDIT_RETENTION_DAYS,
+    integrity: verifyAudit(),
   }));
   // Șterge înregistrările până la data indicată, inclusiv. Ziua de azi rămâne întotdeauna în jurnal,
   // iar ștergerea însăși este înregistrată, ca să nu poată trece neobservată.
@@ -1377,7 +1465,8 @@ app.register(async (app) => {
     const until = str(req.body?.until, 10);
     if (!validDate(until)) throw fail(400, 'Alegeți o dată validă.');
     if (until >= localToday()) throw fail(400, 'Se pot șterge doar înregistrările din zilele anterioare celei de azi.');
-    const r = db.prepare("DELETE FROM audit_log WHERE at < date(?, '+1 day')").run(until);
+    // ora din jurnal este UTC: ziua de azi după UTC rămâne și ea (o protejează și baza de date, vezi db.js)
+    const r = db.prepare("DELETE FROM audit_log WHERE at < min(date(?, '+1 day'), date('now'))").run(until);
     audit(req, 'jurnal curățat', `${r.changes} înregistrări până la ${until.split('-').reverse().join('.')} inclusiv`);
     return { deleted: Number(r.changes) };
   });
@@ -1638,13 +1727,10 @@ app.register(async (app) => {
     const f = v && accessibleFile(req.user, v.file_id);
     const file = f && path.join(UPLOAD_DIR, v.stored);
     if (!f || !fs.existsSync(file)) throw fail(404, 'Versiunea nu a fost găsită.');
-    audit(req, 'versiune veche descărcată', `#${f.document_id} ${f.name} (versiunea ${v.version})`);
     const ext = path.extname(f.name);
     const name = `${path.basename(f.name, ext)} (versiunea ${v.version})${ext}`;
-    reply
-      .type('application/octet-stream')
-      .header('Content-Disposition', `attachment; filename="${name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    return reply.send(fs.createReadStream(file));
+    if (sendStored(req, reply, file, name)) audit(req, 'versiune veche descărcată', `#${f.document_id} ${f.name} (versiunea ${v.version})`);
+    return reply;
   });
 
   app.get('/api/files/:id', { preHandler: requireUser }, async (req, reply) => {
@@ -1654,17 +1740,12 @@ app.register(async (app) => {
       .get(paramId(req), ...acc.params);
     const file = f && path.join(UPLOAD_DIR, f.stored);
     if (!f || !fs.existsSync(file)) throw fail(404, 'Fișierul nu a fost găsit.');
-    markSeen(req.user.id, f.document_id); // deschiderea unui fișier înseamnă că documentul a fost văzut
-    audit(req, 'fișier descărcat', `#${f.document_id} ${f.name}`);
-    // doar PDF și imaginile se deschid în browser; restul se descarcă
-    const inline = INLINE_TYPES[path.extname(f.name).toLowerCase()];
-    reply
-      .type(inline || 'application/octet-stream')
-      .header(
-        'Content-Disposition',
-        `${inline && !req.query.download ? 'inline' : 'attachment'}; filename="${f.name.replace(/[^\x20-\x7e]|["\\]/g, '_')}"; filename*=UTF-8''${encodeURIComponent(f.name)}`
-      );
-    return reply.send(fs.createReadStream(file));
+    // doar PDF și imaginile (verificate după conținut) se deschid în browser; restul se descarcă
+    if (sendStored(req, reply, file, f.name, { inline: true })) {
+      markSeen(req.user.id, f.document_id); // deschiderea unui fișier înseamnă că documentul a fost văzut
+      audit(req, 'fișier descărcat', `#${f.document_id} ${f.name}`);
+    }
+    return reply;
   });
   // Verificarea semnăturilor dintr-un PDF, pe server și fără rețea (vezi src/pdfsig.js).
   app.get('/api/files/:id/signatures', { preHandler: requireUser }, async (req) => {
@@ -1685,7 +1766,7 @@ app.register(async (app) =>
   require('./mcp')(app, {
     db, fail, str, isId, sha, audit, UPLOAD_DIR, DATA_DIR, MAX_FILE, pdfsig, reminded,
     isBlocked, recordFail, mcpEnabled, localToday, accessClause, listDocuments, readDoc, createDocument, updateDocument,
-    currentSigner, actorOf, notifySigners, markSeen, removeStored,
+    currentSigner, actorOf, notifySigners, markSeen, removeStored, BLOCKED_EXT,
   })
 );
 

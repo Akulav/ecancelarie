@@ -40,6 +40,12 @@ npm start          # http://localhost:3080 (HOST defaults to 0.0.0.0)
 - Login compares against `DUMMY_HASH` when the user doesn't exist (timing-safe). Keep `nosniff`, `X-Frame-Options`
   and the CSP hook.
 - Changes to users, documents and settings are written to the audit log (`audit(req, ...)`).
+- The audit log is a hash chain (`auditAppend` / `verifyAudit` in `server.js`, columns `prev_hash` / `hash`): always
+  write through `audit()` / `auditInsert.run()`, never with a raw `INSERT INTO audit_log`, or the chain breaks.
+  Triggers keep rows read-only and refuse deleting today's rows.
+- Files are served through `sendStored()` (Range requests, content-checked inline types via `MAGIC`); uploads refuse
+  `BLOCKED_EXT` (also in `mcp.js`).
+- New frequent lookups need an index (see the index block in `db.js`).
 
 ## graphify
 

@@ -4,6 +4,8 @@ Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Ve
 
 ## [Nelansat]
 
+## [1.1.0] - 2026-11-30
+
 ### Adăugat
 - Server MCP pentru asistenții AI (`/api/mcp`): căutarea și citirea documentelor (inclusiv textul din Word, Excel,
   PowerPoint și OpenDocument), verificarea semnăturilor, adăugarea și modificarea documentelor, retrimiterea
@@ -27,6 +29,26 @@ Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Ve
 
 ### Securitate
 - Schimbarea sau resetarea parolei și dezactivarea contului revocă jetoanele AI ale persoanei.
+- **Jurnalul de audit nu mai poate fi modificat pe ascuns.** Fiecare înregistrare păstrează amprenta (SHA-256) celei
+  dinainte și pe a ei; o înregistrare modificată sau ștearsă din mijloc, chiar direct în fișierul bazei de date, rupe
+  lanțul, iar pagina Jurnal arată unde. Înregistrările de azi nu se mai pot șterge nici din afara aplicației.
+  Înregistrările mai vechi, de dinainte de această versiune, rămân fără amprentă și sunt numărate separat.
+- Un fișier se deschide în browser doar dacă și conținutul lui, nu doar numele, este PDF, PNG sau JPEG; altfel se
+  descarcă.
+- Programele și scripturile (.exe, .msi, .bat, .cmd, .ps1, .vbs, .js, .hta, .lnk, .jar…) nu se mai pot încărca, nici
+  din pagină, nici prin asistentul AI.
+- Curățarea manuală a jurnalului nu mai poate eșua imediat după miezul nopții (ora din jurnal este UTC).
+
+### Performanță
+- Indexuri noi pentru căutările frecvente: fișierele unui document, documentele de semnat ale fiecăruia, filtrele
+  după etichetă, compartiment și persoană, documentele proprii, sesiunile și curățarea jurnalului. Pe o bază de test
+  cu 50 000 de documente, aceste interogări sunt de 4 până la 400 de ori mai rapide.
+- Fișierele se trimit pe bucăți la cerere (cereri `Range`): vizualizatorul PDF al browserului arată prima pagină a
+  unui fișier mare fără să aștepte tot fișierul. Descărcarea se consemnează o singură dată, nu pentru fiecare bucată.
+
+### Aspect
+- Paleta comună a aplicațiilor Akulav: fundal gri-albăstrui, accent albastru (#2d6fe8, iar în tema întunecată
+  #5b9dff), în ambele teme.
 
 ## [1.0.2] - 2026-11-21
 
