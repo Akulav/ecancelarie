@@ -78,6 +78,46 @@ async function sendSignRequests(doc, users, origin, { reminder = false } = {}) {
   return out;
 }
 
+// Anunță autorul că semnarea documentului a fost refuzată (cine, de ce, ce semnături s-au anulat).
+// Același format de rezultat ca sendSignRequests, ca interfața să poată arăta dacă e-mailul a plecat.
+async function sendRefusal(doc, author, { name, reason, canceled }, origin) {
+  const s = getSettings();
+  const out = { disabled: !s.smtp_host, sent: [], failed: [], noEmail: [] };
+  if (out.disabled) return out;
+  if (!author.email) {
+    out.noEmail.push(author.full_name);
+    return out;
+  }
+  const url = (s.app_url || origin).replace(/\/+$/, '');
+  const date = doc.doc_date ? doc.doc_date.split('-').reverse().join('.') : 'fără dată';
+  const transport = open(s);
+  try {
+    await transport.sendMail({
+      from: sender(s),
+      to: { name: author.full_name, address: author.email },
+      subject: `Semnare refuzată: ${doc.title}`,
+      text:
+        `Bună ziua, ${author.full_name},\n\n` +
+        `${name} a refuzat să semneze documentul dvs. în sistemul e-Management ANSC:\n\n` +
+        `  ${doc.title}${doc.number ? ' (nr. ' + doc.number + ')' : ''}\n` +
+        `  Data documentului: ${date}\n\n` +
+        `Motivul refuzului:\n  ${String(reason).replace(/\n/g, '\n  ')}\n\n` +
+        (canceled.length ? `Semnăturile existente au fost anulate: ${canceled.join(', ')}.\n` : '') +
+        `Documentul a fost retras: până când îl repuneți în circulație îl vedeți doar dvs. și persoana care a refuzat.\n\n` +
+        `Pași: deschideți ${url ? url + '/#notificari' : 'aplicația e-Management ANSC (secțiunea Notificări)'}, apoi fie încărcați o versiune nouă\n` +
+        `a documentului, fie confirmați repunerea lui în circulație fără modificări. Semnarea reîncepe de la primul semnatar.\n\n` +
+        `Acest mesaj a fost generat automat.`,
+    });
+    out.sent.push(author.full_name);
+  } catch (e) {
+    console.error('E-mail netrimis către', author.email, '-', e.message);
+    out.failed.push(author.full_name);
+  } finally {
+    transport.close();
+  }
+  return out;
+}
+
 // E-mail de probă din pagina „Setări”; aruncă eroarea serverului SMTP, ca adminul să o vadă.
 async function sendTest(to) {
   const s = getSettings();
@@ -94,4 +134,4 @@ async function sendTest(to) {
   }
 }
 
-module.exports = { KEYS, getSettings, saveSettings, enabled, sendSignRequests, sendTest };
+module.exports = { KEYS, getSettings, saveSettings, enabled, sendSignRequests, sendRefusal, sendTest };

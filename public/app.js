@@ -102,7 +102,9 @@ async function loadDocs() {
   store.docs = await api('/api/documents');
   store.docsLoaded = true;
 }
-const inboxCount = () => store.docs.filter((d) => d.unseen || d.mySign === 'pending').length;
+// documentele mele (ca autor) cu semnarea refuzată: așteaptă o versiune nouă sau repunerea în circulație
+const refusedMine = () => (store.me ? store.docs.filter((d) => d.refusal && d.created_by === store.me.id) : []);
+const inboxCount = () => store.docs.filter((d) => d.unseen || d.mySign === 'pending').length + refusedMine().length;
 // Notificările se actualizează singure, fără reîncărcarea paginii.
 setInterval(() => {
   if (store.me && !store.me.must_change && !document.hidden) loadDocs().catch(() => {});
@@ -1361,7 +1363,7 @@ const DocCard = {
   props: { doc: Object, startOpen: Boolean, selectable: Boolean, selected: Boolean, nested: Boolean },
   emits: ['edit', 'select'],
   data() {
-    return { open: this.startOpen, busy: false, reminding: false, signing: '', certPick: null, verifying: null, versionsOf: null, peek: null, addingLinked: false, linking: null };
+    return { open: this.startOpen, busy: false, reminding: false, refusing: null, resuming: false, signing: '', certPick: null, verifying: null, versionsOf: null, peek: null, addingLinked: false, linking: null };
   },
   computed: {
     store: () => store,
@@ -1386,6 +1388,7 @@ const DocCard = {
     // o singură stare pe rând, în ordinea importanței
     status() {
       const d = this.doc;
+      if (d.refusal) return { label: 'Semnare refuzată', cls: 'red solid', icon: 'pen', title: 'Refuzat de ' + d.refusal.name + ': ' + d.refusal.reason };
       if (d.mySign === 'pending') return { label: 'De semnat de dvs.', cls: isOverdue(d) ? 'red solid' : 'amber solid', icon: 'pen', title: dueText(d) ? 'De semnat de dvs. · ' + dueText(d) : '' };
       if (d.signers.length && d.signers.some((s) => !s.active && !s.signed_at)) return { label: 'Semnare blocată', cls: 'red' };
       if (isOverdue(d)) return { label: 'Termen depășit', cls: 'red', icon: 'clock', title: 'Semnare ' + (d.signers.length - this.pending) + '/' + d.signers.length + ' · ' + dueText(d) };
@@ -1462,6 +1465,7 @@ const DocCard = {
     toast,
     // starea pe scurt a unui document legat
     miniStatus(x) {
+      if (x.refusal) return { label: 'Semnare refuzată', cls: 'red' };
       if (x.mySign === 'pending') return { label: 'De semnat de dvs.', cls: 'amber solid' };
       if (!x.signers.length) return null;
       const left = x.signers.filter((s) => !s.signed_at).length;
@@ -1599,6 +1603,54 @@ const DocCard = {
     certLabel,
     certIssuer: (c) => dnField(c.issuerDN, 'CN'),
     isPdfName,
+    // Refuzul semnării: motivul este obligatoriu, iar refuzul trebuie confirmat explicit (bifă + buton),
+    // pentru că anulează toate semnăturile de până acum.
+    async refuse() {
+      const r = this.refusing;
+      if (!r.reason.trim() || r.reason.trim().length < 5) return toast('Explicați motivul refuzului.', true);
+      if (!r.sure) return toast('Bifați confirmarea refuzului.', true);
+      r.busy = true;
+      try {
+        const res = await api('/api/documents/' + this.doc.id + '/refuse', { method: 'POST', body: { reason: r.reason.trim(), confirm: true } });
+        this.refusing = null;
+        await loadDocs();
+        const note = mailNote(res.mail);
+        toast(note ? 'Refuzul a fost înregistrat. ' + note : 'Refuzul a fost înregistrat, iar autorul a fost anunțat.', !!note);
+      } catch (e) {
+        r.busy = false;
+        toast(e.message, true);
+      }
+    },
+    // Autorul repune documentul în circulație: cu un fișier nou (înlocuiește originalele) sau fără modificări.
+    async resume(e) {
+      const files = e ? [...e.target.files] : [];
+      if (e) e.target.value = '';
+      if (e && !files.length) return;
+      if (files.length > 10) return toast('Cel mult 10 fișiere la o încărcare.', true);
+      const ok = await ask({
+        title: files.length ? 'Încărcați versiunea nouă?' : 'Repuneți documentul în circulație?',
+        message: files.length
+          ? '„' + files.map((f) => f.name).join(', ') + '” va înlocui fișierele actuale ale documentului. Documentul redevine vizibil, iar semnarea reîncepe de la primul semnatar.'
+          : 'Documentul redevine vizibil fără modificări, iar semnarea reîncepe de la primul semnatar, care primește o notificare.',
+        okLabel: files.length ? 'Încarcă și repune în circulație' : 'Repune în circulație',
+      });
+      if (!ok) return;
+      this.resuming = true;
+      try {
+        let form;
+        if (files.length) {
+          form = new FormData();
+          for (const f of files) form.append('files', f);
+        }
+        const r = await api('/api/documents/' + this.doc.id + '/resume', form ? { method: 'POST', form } : { method: 'POST', body: {} });
+        await loadDocs();
+        const note = mailNote(r.mail);
+        toast(note || 'Documentul a fost repus în circulație.', !!note);
+      } catch (err) {
+        toast(err.message, true);
+      }
+      this.resuming = false;
+    },
     async remind() {
       this.reminding = true;
       try {
@@ -1705,6 +1757,21 @@ const DocCard = {
           </ul>
         </section>
 
+        <section v-if="doc.refusal" class="dsec drefused" role="status">
+          <h4><Icon name="pen" />Semnare refuzată</h4>
+          <p class="mt4"><b>{{ doc.refusal.name || '—' }}</b> a refuzat să semneze, {{ fmtDateTime(doc.refusal.at) }}. Semnăturile existente au fost anulate.</p>
+          <blockquote class="refuse-reason">{{ doc.refusal.reason }}</blockquote>
+          <template v-if="doc.canEdit">
+            <p class="muted small">Documentul este retras: îl vedeți doar dvs. și persoana care a refuzat. Încărcați o versiune nouă (puteți și modifica fișierul în editor sau prin „Modifică”) sau repuneți-l în circulație așa cum este. Semnarea reîncepe de la primul semnatar.</p>
+            <div class="myturn-act">
+              <input ref="newVersion" type="file" multiple hidden @change="resume" />
+              <button type="button" class="btn primary" :disabled="resuming" @click="$refs.newVersion.click()"><Icon name="upload" />Încarcă o versiune nouă</button>
+              <button type="button" class="btn" :disabled="resuming" @click="resume()">{{ resuming ? 'Se salvează…' : 'Repune în circulație fără modificări' }}</button>
+            </div>
+          </template>
+          <p v-else class="muted small">Documentul este retras până când autorul încarcă o versiune nouă sau îl repune în circulație.</p>
+        </section>
+
         <section v-if="doc.signers.length" class="dsec dsign" :class="{ done: !pending }">
           <h4><Icon name="pen" />Semnare <span class="pill" :class="pending ? 'amber' : 'green'">{{ doc.signers.length - pending }} din {{ doc.signers.length }}</span></h4>
           <ol class="stepper">
@@ -1724,6 +1791,7 @@ const DocCard = {
               <input ref="signed" type="file" multiple hidden @change="uploadSigned" />
               <button type="button" class="btn" :class="{ primary: !canToken }" :disabled="busy" @click="$refs.signed.click()"><Icon name="upload" />{{ busy && !signing ? 'Se încarcă…' : 'Încarcă fișierul semnat' }}</button>
               <button v-if="canToken" type="button" class="btn primary" :disabled="busy" @click="signWithToken"><Icon name="pen" />{{ signing || 'Semnează cu MoldSign' }}</button>
+              <button type="button" class="btn danger" :disabled="busy" @click="refusing = { reason: '', sure: false, busy: false }">Refuz să semnez</button>
             </div>
           </div>
         </section>
@@ -1732,7 +1800,7 @@ const DocCard = {
           <div class="dfoot-side">
             <button type="button" class="btn sm fav-btn" :class="{ on: doc.fav }" :aria-pressed="doc.fav ? 'true' : 'false'" @click="toggleFav(doc)"><Icon name="star" />{{ doc.fav ? 'Favorit' : 'Adaugă la favorite' }}</button>
             <button v-if="signedPdfs.length" type="button" class="btn sm" @click="verifying = signedPdfs">Verifică semnăturile</button>
-            <button v-if="doc.canEdit && pending && store.me.mailEnabled" type="button" class="btn sm" :disabled="reminding" @click="remind">Retrimite e-mailul</button>
+            <button v-if="doc.canEdit && pending && !doc.refusal && store.me.mailEnabled" type="button" class="btn sm" :disabled="reminding" @click="remind">Retrimite e-mailul</button>
             <template v-if="doc.canEdit && !nested">
               <button type="button" class="btn sm" @click="addingLinked = true" title="Un document nou, cu semnatarii lui, care apare împreună cu acesta"><Icon name="link" />Adaugă document legat</button>
               <button type="button" class="btn sm ghost" @click="linking = { q: '', pick: null }" title="Leagă acest document de un document existent">Leagă de alt document</button>
@@ -1754,6 +1822,11 @@ const DocCard = {
           <input type="radio" name="cert" :value="i" v-model="certPick.chosen" />
           <span><b>{{ certLabel(c) }}</b><span class="muted small"><template v-if="certIssuer(c)"> · emis de {{ certIssuer(c) }}</template></span></span>
         </label>
+      </Modal>
+      <Modal v-if="refusing" title="Refuzați semnarea?" ok-label="Refuz semnarea" busy-label="Se înregistrează…" danger :busy="refusing.busy" @close="refusing = null" @submit="refuse">
+        <p class="dialog-msg">Refuzați să semnați „{{ doc.title }}”<template v-if="behalf"> în locul lui {{ behalf.name }}</template>. Toate semnăturile de până acum<template v-if="doc.signers.some((s) => s.signed_at)"> ({{ doc.signers.filter((s) => s.signed_at).map((s) => s.name).join(', ') }})</template> se anulează, documentul este retras, iar autorul ({{ doc.author || '—' }}) primește un e-mail și o notificare cu motivul dvs.</p>
+        <label class="field"><span>Motivul refuzului</span><textarea v-model="refusing.reason" rows="4" maxlength="2000" required autofocus placeholder="Ce trebuie corectat sau de ce nu puteți semna"></textarea></label>
+        <label class="check"><input type="checkbox" v-model="refusing.sure" required /><span>Confirm că refuz semnarea și că semnăturile existente se anulează.</span></label>
       </Modal>
       <SignatureCheck v-if="verifying" :files="verifying" @close="verifying = null" />
       <FileVersions v-if="versionsOf" :file="versionsOf" @close="versionsOf = null" />
@@ -2020,9 +2093,10 @@ const HomeView = {
     },
     fresh: () => store.docs.filter((d) => d.unseen && d.mySign !== 'pending'),
     favs: () => store.docs.filter((d) => d.fav),
+    refused: refusedMine,
     // documentele mele (ca autor) aflate încă la semnare
     // (fără cele pe care le am chiar eu de semnat, care apar deja mai sus)
-    mine: () => byDeadline(store.docs.filter((d) => d.created_by === store.me.id && d.mySign !== 'pending' && d.signers.some((s) => !s.signed_at))),
+    mine: () => byDeadline(store.docs.filter((d) => d.created_by === store.me.id && d.mySign !== 'pending' && !d.refusal && d.signers.some((s) => !s.signed_at))),
     reviews: () => store.docs.filter((d) => d.reviewOpen).sort((a, b) => a.review_until.localeCompare(b.review_until)),
     away() {
       const t = store.today || today();
@@ -2058,6 +2132,10 @@ const HomeView = {
     </div>
     <div class="home">
       <div class="home-main">
+        <section v-if="refused.length" class="home-sec">
+          <div class="month">Semnare refuzată, necesită acțiunea dvs.<span class="month-count">{{ refused.length }}</span></div>
+          <DocCard v-for="d in refused" :key="d.id" :doc="d" @edit="editing = $event" />
+        </section>
         <section class="home-sec">
           <div class="month">De semnat de dvs.<span class="month-count">{{ toSign.length }}</span></div>
           <DocCard v-for="d in toSign.slice(0, 6)" :key="d.id" :doc="d" @edit="editing = $event" />
@@ -2109,14 +2187,16 @@ const InboxView = {
   data: () => ({ editing: undefined, show: 'all' }),
   computed: {
     toSign: () => byDeadline(store.docs.filter((d) => d.mySign === 'pending')),
-    fresh: () => store.docs.filter((d) => d.unseen && d.mySign !== 'pending'),
+    fresh: () => store.docs.filter((d) => d.unseen && d.mySign !== 'pending' && !(d.refusal && d.created_by === store.me.id)),
+    refused: refusedMine,
     total() {
-      return this.toSign.length + this.fresh.length;
+      return this.toSign.length + this.fresh.length + this.refused.length;
     },
     groups() {
       const out = [];
-      if (this.show !== 'new' && this.toSign.length) out.push({ key: 'sign', label: 'Așteaptă semnătura dvs.', docs: this.toSign });
-      if (this.show !== 'sign' && this.fresh.length) out.push({ key: 'new', label: 'Documente noi, încă nevăzute', docs: this.fresh });
+      if ((this.show === 'all' || this.show === 'refused') && this.refused.length) out.push({ key: 'refused', label: 'Semnare refuzată, necesită acțiunea dvs.', docs: this.refused });
+      if ((this.show === 'all' || this.show === 'sign') && this.toSign.length) out.push({ key: 'sign', label: 'Așteaptă semnătura dvs.', docs: this.toSign });
+      if ((this.show === 'all' || this.show === 'new') && this.fresh.length) out.push({ key: 'new', label: 'Documente noi, încă nevăzute', docs: this.fresh });
       return out;
     },
   },
@@ -2142,6 +2222,7 @@ const InboxView = {
         <button class="side-item" :class="{ on: show === 'all' }" @click="show = 'all'"><span>Toate notificările</span><span class="count">{{ total }}</span></button>
         <button class="side-item" :class="{ on: show === 'sign' }" @click="show = 'sign'"><span>De semnat de dvs.</span><span class="count">{{ toSign.length }}</span></button>
         <button class="side-item" :class="{ on: show === 'new' }" @click="show = 'new'"><span>Documente nevăzute</span><span class="count">{{ fresh.length }}</span></button>
+        <button v-if="refused.length || show === 'refused'" class="side-item" :class="{ on: show === 'refused' }" @click="show = 'refused'"><span>Semnare refuzată</span><span class="count">{{ refused.length }}</span></button>
       </aside>
       <section>
         <EmptyState v-if="!groups.length" art="inbox" :title="total ? 'Nimic aici' : 'Sunteți la zi'" :text="total ? 'Nicio notificare în această categorie.' : 'Nu aveți documente de semnat sau nevăzute.'" />

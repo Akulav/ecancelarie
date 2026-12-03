@@ -85,9 +85,11 @@ function accessClause(user) {
       OR EXISTS (SELECT 1 FROM document_signers x WHERE x.document_id = d.id AND x.user_id = ?)
       OR EXISTS (SELECT 1 FROM document_units x WHERE x.document_id = d.id AND x.unit_id IN (${marks}))
       OR EXISTS (SELECT 1 FROM document_signers x JOIN absences ab ON ab.user_id = x.user_id
-                 WHERE x.document_id = d.id AND x.signed_at IS NULL AND ab.substitute_id = ? AND ab.from_date <= ? AND ab.to_date >= ?))`,
-    // înlocuitorul unei persoane absente vede documentele pe care aceasta le are de semnat
-    params: [user.id, user.id, user.id, ...chain, user.id, localToday(), localToday()],
+                 WHERE x.document_id = d.id AND x.signed_at IS NULL AND ab.substitute_id = ? AND ab.from_date <= ? AND ab.to_date >= ?))
+      AND (d.refused_at IS NULL OR d.created_by = ? OR d.refused_by = ?)`,
+    // înlocuitorul unei persoane absente vede documentele pe care aceasta le are de semnat;
+    // un document cu semnarea refuzată este retras: îl văd doar autorul și cel care a refuzat
+    params: [user.id, user.id, user.id, ...chain, user.id, localToday(), localToday(), user.id, user.id],
   };
 }
 const canEdit = (user, doc) => user.role === 'admin' || (user.role === 'editor' && doc.created_by === user.id);
@@ -415,10 +417,15 @@ async function discardUploads(req) {
 // iar înlocuitorul semnează în locul lui (vezi actorOf).
 const ABSENT_NOW = `EXISTS (SELECT 1 FROM absences a WHERE a.user_id = s.user_id AND a.from_date <= ? AND a.to_date >= ?
   AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = a.substitute_id AND su.active = 1))`;
+// Cât timp semnarea este refuzată, nu este rândul nimănui.
 function currentSigner(docId) {
   const today = localToday();
   const r = db
-    .prepare(`SELECT s.user_id FROM document_signers s WHERE s.document_id = ? AND s.signed_at IS NULL ORDER BY ${ABSENT_NOW}, s.position, s.user_id LIMIT 1`)
+    .prepare(
+      `SELECT s.user_id FROM document_signers s WHERE s.document_id = ? AND s.signed_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = s.document_id AND d.refused_at IS NOT NULL)
+       ORDER BY ${ABSENT_NOW}, s.position, s.user_id LIMIT 1`
+    )
     .get(docId, today, today);
   return r ? r.user_id : null;
 }
@@ -590,6 +597,7 @@ function listDocuments(user, onlyId = null) {
   const rows = db
     .prepare(
       `SELECT d.id, d.title, d.number, d.doc_date, d.description, d.visibility, d.review_until, d.sign_until, d.bundle_id, d.created_by, d.created_at,
+              d.refused_at, d.refused_by, d.refused_by_name, d.refuse_reason,
               a.full_name AS author,
               EXISTS (SELECT 1 FROM document_seen s WHERE s.document_id = d.id AND s.user_id = ?) AS seen,
               EXISTS (SELECT 1 FROM document_favorites f WHERE f.document_id = d.id AND f.user_id = ?) AS fav
@@ -617,10 +625,11 @@ function listDocuments(user, onlyId = null) {
   );
   // absent fără înlocuitor: nu este așteptat (trece la final)
   const skipped = (s) => s.absent && !s.absent.substitute_id;
-  return rows.map(({ seen, fav, ...d }) => {
+  return rows.map(({ seen, fav, refused_at, refused_by, refused_by_name, refuse_reason, ...d }) => {
     const sig = signers.get(d.id) || [];
     const mine = sig.find((s) => s.id === user.id);
-    const turn = sig.find((s) => !s.signed_at && !skipped(s)) || sig.find((s) => !s.signed_at);
+    // semnarea refuzată: lanțul stă până când autorul repune documentul în circulație
+    const turn = refused_at ? null : sig.find((s) => !s.signed_at && !skipped(s)) || sig.find((s) => !s.signed_at);
     const actor = turn ? (turn.absent && turn.absent.substitute_id) || turn.id : null;
     return {
       ...d,
@@ -632,6 +641,7 @@ function listDocuments(user, onlyId = null) {
       // 'pending' = este rândul meu (sau semnez ca înlocuitor); 'waiting' = aștept să semneze cei dinaintea mea
       mySign: actor === user.id ? 'pending' : mine ? (mine.signed_at ? 'signed' : 'waiting') : null,
       canDelete: canDelete(user, d, sig),
+      refusal: refused_at ? { at: refused_at, by: refused_by, name: refused_by_name || '', reason: refuse_reason } : null,
       // „nevăzut” = document al altcuiva, apărut după crearea contului și încă nedeschis
       unseen: !seen && d.created_by !== user.id && d.created_at >= user.created_at,
       tagIds: tags.get(d.id) || [],
@@ -1377,10 +1387,81 @@ app.register(async (app) => {
     }
     return { ok: true, mail: await notifySigners(req, id, [currentSigner(id)]) };
   });
+  // Semnatarul aflat la rând (sau înlocuitorul lui) refuză semnarea, cu o explicație. Toate semnăturile
+  // existente se anulează (versiunea semnată se elimină), documentul este retras până când autorul îl repune
+  // în circulație, iar autorul este anunțat prin e-mail și în Notificări.
+  app.post('/api/documents/:id/refuse', { preHandler: requireUser }, async (req) => {
+    const id = paramId(req);
+    const doc = db.prepare('SELECT id, title, number, doc_date, created_by FROM documents WHERE id = ?').get(id);
+    const turn = doc && currentSigner(id);
+    if (!turn || actorOf(turn) !== req.user.id) throw fail(403, 'Nu este rândul dvs. să semnați acest document.');
+    const reason = str((req.body || {}).reason, 2000);
+    if (reason.length < 5) throw fail(400, 'Explicați motivul refuzului (cel puțin câteva cuvinte).');
+    if ((req.body || {}).confirm !== true) throw fail(400, 'Confirmați refuzul.');
+    let removed = [];
+    let canceled = [];
+    tx(() => {
+      if (currentSigner(id) !== turn || actorOf(turn) !== req.user.id) throw fail(403, 'Ordinea semnării s-a schimbat între timp; nu mai este rândul dvs.');
+      canceled = db
+        .prepare('SELECT u.full_name FROM document_signers s JOIN users u ON u.id = s.user_id WHERE s.document_id = ? AND s.signed_at IS NOT NULL ORDER BY s.position')
+        .all(id)
+        .map((r) => r.full_name);
+      removed = db.prepare('SELECT id, stored FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').all(id);
+      removed = removed.flatMap((f) => [f.stored, ...versionsStored(f.id)]);
+      db.prepare('DELETE FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').run(id);
+      db.prepare('UPDATE document_signers SET signed_at = NULL, signed_by_name = NULL WHERE document_id = ?').run(id);
+      db.prepare(
+        "UPDATE documents SET refused_at = datetime('now'), refused_by = ?, refused_by_name = ?, refuse_reason = ?, sign_reminded = '', updated_at = datetime('now') WHERE id = ?"
+      ).run(req.user.id, req.user.full_name, reason, id);
+      markSeen(req.user.id, id);
+    });
+    removeStored(removed);
+    const behalf = turn === req.user.id ? '' : ` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
+    audit(req, 'semnare refuzată', `#${id} ${doc.title}${behalf}; semnături anulate: ${canceled.length ? canceled.join(', ') : 'niciuna'}; motiv: ${reason}`);
+    const author = doc.created_by && db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1').get(doc.created_by);
+    const m = author && author.full_name ? await mail.sendRefusal(doc, author, { name: req.user.full_name, reason, canceled }, seenOrigin) : null;
+    return { ok: true, canceled: canceled.length, mail: m };
+  });
+  // Autorul (sau un administrator) repune în circulație un document refuzat: opțional cu un fișier nou,
+  // care înlocuiește fișierele originale. Semnarea reîncepe de la primul semnatar.
+  app.post('/api/documents/:id/resume', { preHandler: requireEditor }, async (req) => {
+    const id = paramId(req);
+    const doc = db.prepare('SELECT id, title, created_by, refused_at FROM documents WHERE id = ?').get(id);
+    const multipart = req.isMultipart();
+    if (!doc || !canEdit(req.user, doc) || !doc.refused_at) {
+      if (multipart) await discardUploads(req);
+      throw fail(404, 'Documentul nu a fost găsit, nu îl puteți modifica sau semnarea lui nu a fost refuzată.');
+    }
+    const saved = multipart ? (await readUploads(req)).saved : [];
+    const removed = [];
+    try {
+      if (multipart && !saved.length) throw fail(400, 'Alegeți fișierul nou.');
+      tx(() => {
+        if (!db.prepare('SELECT 1 FROM documents WHERE id = ? AND refused_at IS NOT NULL').get(id)) throw fail(409, 'Documentul a fost deja repus în circulație.');
+        if (saved.length) {
+          // versiunea nouă înlocuiește fișierele originale (cele semnate au fost deja eliminate la refuz)
+          for (const f of db.prepare('SELECT id, stored FROM document_files WHERE document_id = ?').all(id)) removed.push(f.stored, ...versionsStored(f.id));
+          db.prepare('DELETE FROM document_files WHERE document_id = ?').run(id);
+          const ins = db.prepare("INSERT INTO document_files (document_id, name, stored, size, created_at) VALUES (?, ?, ?, ?, datetime('now'))");
+          saved.forEach((f) => ins.run(id, f.name, f.stored, f.size));
+          // o versiune nouă apare din nou ca „nevăzută” pentru ceilalți
+          db.prepare('DELETE FROM document_seen WHERE document_id = ? AND user_id <> ?').run(id, req.user.id);
+        }
+        db.prepare("UPDATE documents SET refused_at = NULL, refused_by = NULL, refused_by_name = NULL, refuse_reason = '', updated_at = datetime('now') WHERE id = ?").run(id);
+      });
+    } catch (e) {
+      removeStored(saved.map((f) => f.stored));
+      throw e;
+    }
+    removeStored(removed);
+    audit(req, 'document repus în circulație', `#${id} ${doc.title}${saved.length ? ': versiune nouă ' + saved.map((f) => f.name).join(', ') : ' (fără modificări)'}`);
+    return { ok: true, mail: await notifySigners(req, id, [currentSigner(id)]) };
+  });
   app.post('/api/documents/:id/remind', { preHandler: requireEditor }, async (req) => {
     const id = paramId(req);
-    const old = db.prepare('SELECT id, created_by FROM documents WHERE id = ?').get(id);
+    const old = db.prepare('SELECT id, created_by, refused_at FROM documents WHERE id = ?').get(id);
     if (!old || !canEdit(req.user, old)) throw fail(404, 'Documentul nu a fost găsit.');
+    if (old.refused_at) throw fail(400, 'Semnarea a fost refuzată. Repuneți documentul în circulație mai întâi.');
     const turn = currentSigner(id);
     if (!turn) throw fail(400, 'Toți semnatarii au semnat deja.');
     // cel mult o retrimitere la 5 minute pentru același document, ca semnatarul să nu fie inundat de e-mailuri
@@ -1812,7 +1893,7 @@ function remindDeadlines() {
     const today = localToday();
     const due = db
       .prepare(
-        `SELECT d.id, d.title FROM documents d WHERE d.sign_until <> '' AND d.sign_until <= ? AND d.sign_reminded <> ?
+        `SELECT d.id, d.title FROM documents d WHERE d.sign_until <> '' AND d.sign_until <= ? AND d.sign_reminded <> ? AND d.refused_at IS NULL
            AND EXISTS (SELECT 1 FROM document_signers s WHERE s.document_id = d.id AND s.signed_at IS NULL)`
       )
       .all(localDay(1), today);

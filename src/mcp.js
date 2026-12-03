@@ -161,6 +161,7 @@ module.exports = function registerMcp(app, h) {
   });
   const signStatus = (d) => {
     if (!d.signers.length) return 'fără semnatari';
+    if (d.refusal) return `semnare refuzată de ${d.refusal.name}: ${d.refusal.reason}; semnăturile au fost anulate, autorul trebuie să repună documentul în circulație`;
     const done = d.signers.filter((s) => s.signed_at).length;
     if (done === d.signers.length) return 'semnat de toți';
     const turn = d.signers.find((s) => s.id === d.signTurn);

@@ -886,6 +886,10 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 .myturn { display: flex; align-items: center; gap: 16px; margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--xb-fff8eb); border: 1px solid var(--xb-f5d490); flex-wrap: wrap; }
 .myturn-txt { flex: 1 1 260px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .myturn-act { display: flex; gap: 8px; flex-wrap: wrap; }
+.drefused { margin-top: 16px; border-color: var(--xb-fecdca); border-left: 3px solid var(--danger); }
+.drefused h4 .icon { color: var(--danger); }
+.drefused p { margin: 0 0 10px; }
+.refuse-reason { margin: 0 0 12px; padding: 9px 12px; border-radius: 8px; background: var(--xb-fef3f2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .btn .icon { width: 15px; height: 15px; }
 
 /* bara de acțiuni: instrumente la stânga, acțiunile documentului la dreapta */

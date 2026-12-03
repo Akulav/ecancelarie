@@ -181,6 +181,13 @@ addColumn('documents', 'sign_reminded', "TEXT NOT NULL DEFAULT ''");
 // pachet de documente legate (ex. o anexă semnată de alte persoane): același bundle_id = același pachet
 addColumn('documents', 'bundle_id', 'INTEGER');
 db.exec('CREATE INDEX IF NOT EXISTS idx_documents_bundle ON documents(bundle_id)');
+// Refuzul semnării: semnatarul aflat la rând refuză, cu o explicație. Semnăturile existente se anulează, iar
+// documentul este retras (îl văd doar autorul, cel care a refuzat și administratorii) până când autorul
+// încarcă o versiune nouă sau confirmă repunerea lui în circulație.
+addColumn('documents', 'refused_at', 'TEXT');
+addColumn('documents', 'refused_by', 'INTEGER REFERENCES users(id) ON DELETE SET NULL');
+addColumn('documents', 'refused_by_name', 'TEXT');
+addColumn('documents', 'refuse_reason', "TEXT NOT NULL DEFAULT ''");
 // Indexuri pentru căutările frecvente (fișierele unui document, documentele de semnat ale unui utilizator,
 // filtrele după etichetă / compartiment / persoană, sesiunile, curățarea jurnalului). Fără ele, fiecare
 // interogare parcurgea întregul tabel.
