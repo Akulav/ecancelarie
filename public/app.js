@@ -807,12 +807,12 @@ const DocForm = {
             <ul v-if="fileCount" class="filelist cards">
               <li v-for="f in keptFiles" :key="'k' + f.id">
                 <span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span>
-                <span class="fname">{{ f.name }}</span><span class="muted small">{{ fmtSize(f.size) }}</span>
+                <span class="fname" :title="f.name">{{ f.name }}</span><span class="muted small">{{ fmtSize(f.size) }}</span>
                 <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="removeKept(f)"><Icon name="trash" /></button>
               </li>
               <li v-for="(f, i) in newFiles" :key="'n' + f.uid">
                 <span class="ext" :class="kindOf(f.file.name)">{{ extName(f.file.name) || 'fișier' }}</span>
-                <span class="fname">{{ f.file.name }}</span><span class="badge new">nou</span><span class="muted small">{{ fmtSize(f.file.size) }}</span>
+                <span class="fname" :title="f.file.name">{{ f.file.name }}</span><span class="badge new">nou</span><span class="muted small">{{ fmtSize(f.file.size) }}</span>
                 <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="newFiles.splice(i, 1)"><Icon name="trash" /></button>
               </li>
             </ul>
@@ -942,7 +942,7 @@ const DocForm = {
               <div class="rv">
                 <div class="rv-head"><Icon name="clip" /><b>Fișiere</b><button type="button" class="btn link sm" @click="go(1)">Modifică</button></div>
                 <ul v-if="fileCount" class="rv-files">
-                  <li v-for="e in entries" :key="e.key"><span class="ext" :class="kindOf(e.name)">{{ extName(e.name) || 'fișier' }}</span>{{ e.name }} <span v-if="e.isNew" class="badge new">nou</span></li>
+                  <li v-for="e in entries" :key="e.key" :title="e.name"><span class="ext" :class="kindOf(e.name)">{{ extName(e.name) || 'fișier' }}</span>{{ e.name }} <span v-if="e.isNew" class="badge new">nou</span></li>
                 </ul>
                 <p v-else class="warn small">Niciun fișier atașat.</p>
               </div>
@@ -957,7 +957,7 @@ const DocForm = {
               <div class="rv">
                 <div class="rv-head"><Icon name="pen" /><b>Semnare și informare</b><button type="button" class="btn link sm" @click="go(3)">Modifică</button></div>
                 <div v-for="e in signed" :key="e.key" class="rv-split">
-                  <div class="small"><span class="ext pdf">pdf</span> <b>{{ e.name }}</b></div>
+                  <div class="small"><span class="ext pdf">pdf</span><b :title="e.name">{{ e.name }}</b></div>
                   <ol class="rv-chain"><li v-for="(id, i) in chains[e.key]" :key="id"><span class="step">{{ i + 1 }}</span>{{ personName(id) }}</li></ol>
                 </div>
                 <p v-if="!signed.length" class="muted small">Fără semnare.</p>
@@ -998,7 +998,7 @@ const FileLink = {
   },
   methods: { fmtSize },
   template: /*html*/ `
-    <a class="file" :href="'/api/files/' + file.id" target="_blank" rel="noopener" @click="$emit('open')">
+    <a class="file" :href="'/api/files/' + file.id" :title="file.name" target="_blank" rel="noopener" @click="$emit('open')">
       <span class="ext" :class="kind">{{ ext }}</span><span class="fname">{{ file.name }}</span><span class="muted small">{{ fmtSize(file.size) }}</span>
     </a>`,
 };
@@ -1667,18 +1667,18 @@ const DocCard = {
                 <div class="contrib-body">
                   <div class="contrib-meta"><b>{{ c.user_name }}</b><span class="muted small">{{ fmtDateTime(c.created_at) }}</span></div>
                   <p v-if="c.comment" class="contrib-text">{{ c.comment }}</p>
-                  <a v-if="c.name" class="file sm" :href="'/api/contributions/' + c.id"><span class="ext" :class="f.kind === 'word' ? 'doc' : 'xls'">{{ extName(c.name) }}</span><span class="fname">{{ c.name }}</span><span class="muted small">{{ fmtSize(c.size) }}</span></a>
+                  <a v-if="c.name" class="file sm" :href="'/api/contributions/' + c.id" :title="c.name"><span class="ext" :class="f.kind === 'word' ? 'doc' : 'xls'">{{ extName(c.name) }}</span><span class="fname">{{ c.name }}</span><span class="muted small">{{ fmtSize(c.size) }}</span></a>
                 </div>
                 <button v-if="canRemove(c)" type="button" class="icon-btn danger" title="Șterge" aria-label="Șterge contribuția" @click="removeContribution(c)"><Icon name="trash" /></button>
               </li>
             </ul>
             <p v-else class="muted small">Nicio versiune sau comentariu încă.</p>
             <form v-if="doc.informOpen" class="contrib-form" @submit.prevent="contribute(f)">
-              <textarea v-model="draft(f).comment" rows="2" maxlength="256" :placeholder="'Comentariul dvs. la „' + f.name + '” (opțional, cel mult 256 de caractere)'"></textarea>
+              <textarea v-model="draft(f).comment" rows="2" maxlength="256" placeholder="Comentariul dvs. (opțional, cel mult 256 de caractere)"></textarea>
               <div class="contrib-act">
                 <span class="muted small" :class="{ 'warn-text': draft(f).comment.length > 240 }">{{ draft(f).comment.length }}/256</span>
                 <input :ref="'cv' + f.id" type="file" :accept="f.kind === 'word' ? '.doc,.docx,.odt,.rtf' : '.xls,.xlsx,.ods,.csv'" hidden @change="pickVersion(f, $event)" />
-                <span v-if="draft(f).file" class="chosen small"><Icon name="clip" />{{ draft(f).file.name }} <button type="button" class="icon-btn" aria-label="Renunță la fișier" @click="draft(f).file = null">×</button></span>
+                <span v-if="draft(f).file" class="chosen small" :title="draft(f).file.name"><Icon name="clip" /><span class="fname">{{ draft(f).file.name }}</span><button type="button" class="icon-btn" aria-label="Renunță la fișier" @click="draft(f).file = null">×</button></span>
                 <button v-else type="button" class="btn sm" @click="$refs['cv' + f.id][0].click()"><Icon name="upload" />Versiunea mea</button>
                 <button class="btn sm primary" :disabled="sending === f.id">{{ sending === f.id ? 'Se trimite…' : 'Trimite' }}</button>
               </div>

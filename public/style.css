@@ -1210,6 +1210,22 @@ a.btn { text-decoration: none; }
 .chosen .icon { width: 13px; height: 13px; flex: 0 0 auto; }
 .chosen .icon-btn { width: 22px; height: 22px; }
 
+/* numele lungi de fișiere: se taie cu „…” în loc să lărgească ferestrele și cardurile (numele întreg apare la trecerea cu mausul) */
+.sign-step > *, .pdf-list, .pdf-card, .pdf-card-body, .fsign, .finform, .contrib-body, .rv-split, .rv-files li { min-width: 0; }
+.pdf-list { grid-template-columns: minmax(0, 1fr); }
+.pdf-card-sum, .sign-step .hint, .rv-line { overflow-wrap: anywhere; }
+.rv-split > .small { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.rv-split > .small b, .rv-files li { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rv-files li { display: block; }
+.file { min-width: 0; }
+.file.sm { width: auto; max-width: 100%; }
+.fsign-signed .file, .finform-head .file { flex: 0 1 auto; max-width: 100%; }
+.finform-head { flex-wrap: nowrap; }
+.finform-head > .muted { flex: 0 0 auto; }
+.file .ext, .file > .muted { flex: 0 0 auto; white-space: nowrap; }
+.chosen .fname { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.contrib-act .chosen { min-width: 0; }
+
 /* alegerea temei din meniul contului */
 .um-theme { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 6px; border-top: 1px solid var(--border); margin-top: 4px; }
 .um-theme > span { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .4px; }

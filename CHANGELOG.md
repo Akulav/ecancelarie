@@ -4,6 +4,12 @@ Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Ve
 
 ## [Nelansat]
 
+## [2.0.1] - 2026-12-07
+
+### Corectat
+- Numele lungi de fișiere nu mai lățesc fereastra documentului sau cardul: se taie cu „…”, iar numele întreg apare
+  la trecerea cu mausul (pasul „Semnare și informare”, fișierele, semnarea, informarea, verificarea).
+
 ## [2.0.0] - 2026-12-07
 
 ### Adăugat
