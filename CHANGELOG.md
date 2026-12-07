@@ -4,6 +4,31 @@ Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Ve
 
 ## [Nelansat]
 
+## [2.0.0] - 2026-12-07
+
+### Adăugat
+- **Semnarea pe fiecare PDF.** Se semnează doar fișierele PDF. La încărcare, pentru fiecare PDF se bifează „Spre
+  semnare” și se aleg semnatarii și ordinea lor; PDF-urile au lanțuri separate, care merg în paralel, iar aceeași
+  persoană poate semna mai multe PDF-uri ale aceluiași document (le semnează pe fiecare). Fiecare PDF își are
+  versiunea semnată, starea și butoanele de semnare în cardul documentului.
+- **Spre informare** (înlocuiește avizarea): la fișierele Word / Excel, oricine vede documentul își încarcă propria
+  versiune și / sau un comentariu de cel mult 256 de caractere, până la un termen opțional. Toate contribuțiile sunt
+  vizibile în document; autorul le poate șterge, fiecare și-o poate șterge pe a sa cât timp informarea este deschisă.
+
+### Modificat
+- Refuzul semnării se face pe un PDF: se anulează doar semnăturile acelui fișier, iar autorul îl repune în circulație
+  (cu o versiune nouă sau fără); documentul rămâne vizibil, iar celelalte PDF-uri își continuă semnarea.
+- E-mailurile de semnare și reamintirile spun ce PDF-uri are de semnat fiecare persoană; un singur e-mail pe document.
+- Asistenții AI (MCP): `signers` pe fiecare fișier în locul lui `signer_ids`, `informare`, iar `get_document` arată
+  lanțul, versiunea semnată și contribuțiile fiecărui fișier.
+- Datele existente se convertesc automat la pornire (și la importul unui backup vechi): lanțul unui document devine
+  lanțul fiecărui PDF al lui, refuzul trece pe fișiere, avizarea devine „spre informare”.
+
+### Eliminat
+- Pachetele de documente legate („Adaugă document legat”, „Leagă de alt document”); legăturile existente dispar,
+  documentele rămân neschimbate.
+- Editorul de documente în pagină (ONLYOFFICE) și setările lui. Versiunile salvate de el rămân descărcabile.
+
 ## [1.1.0] - 2026-11-30
 
 ### Adăugat

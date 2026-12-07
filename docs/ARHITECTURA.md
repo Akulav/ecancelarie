@@ -15,7 +15,6 @@ flowchart LR
     S --> DB[(src/db.js<br/>SQLite)]
     S --> F[(data/uploads)]
     S --> M[src/mail.js<br/>SMTP]
-    S --> O[src/office.js<br/>ONLYOFFICE Docs]
     S --> P[src/pdfsig.js<br/>verificarea semnăturilor]
     S --> K[src/backup.js<br/>export / import]
     B -.->|semnare cu tokenul| FV[agentul FleetView<br/>MoldSign]
@@ -29,7 +28,6 @@ flowchart LR
 | `src/db.js` | Schema, migrările și folderul fișierelor încărcate |
 | `src/backup.js` | Exportul și importul complet `.anscbackup` |
 | `src/mail.js` | Notificările prin e-mail (setările SMTP stau în baza de date) |
-| `src/office.js` | Editarea în pagină prin ONLYOFFICE Docs |
 | `src/mcp.js` | Serverul MCP pentru asistenții AI (`POST /api/mcp`) |
 | `src/pdfsig.js` | Verificarea semnăturilor PDF (PAdES / CMS), pe server și fără rețea |
 | `src/ancore-md.pem` | Certificatele publice ale autorităților de certificare din Republica Moldova, pentru `pdfsig.js` |
@@ -54,22 +52,33 @@ flowchart LR
 
 Fișierele încărcate primesc un nume de stocare generat. Doar PDF, PNG și JPEG se deschid în browser
 (`INLINE_TYPES`); orice alt tip se descarcă (`application/octet-stream`), cu `nosniff`, ca un fișier încărcat să nu
-poată rula cod în pagină. Versiunile anterioare ale unui fișier editat se păstrează (`file_versions`).
+poată rula cod în pagină. Versiunile salvate de editorul în pagină din versiunile 1.x rămân descărcabile
+(`file_versions`), pentru istoric.
 
 ## Semnarea
 
-1. Autorul alege semnatarii, în ordine (lanțul de semnare).
+Se semnează doar PDF-urile, fiecare cu **propriul lanț** (`document_signers.file_id`): la încărcare, autorul alege
+pentru fiecare PDF dacă se semnează, cine îl semnează și în ce ordine. Lanțurile PDF-urilor merg în paralel; aceeași
+persoană poate fi în mai multe și semnează fiecare fișier. Versiunea semnată a unui PDF este un rând
+`document_files` cu `source_id` = originalul (se păstrează doar ultima, care conține semnăturile anterioare).
+Refuzul se consemnează pe fișier (`document_files.refused_*`): lanțul acelui fișier stă, semnăturile lui se anulează,
+celelalte fișiere continuă. Datele din 1.x (lanț pe document) se convertesc la pornire și după importul unui backup
+vechi (`migrateSigning` în `db.js`).
+
+1. Autorul alege semnatarii fiecărui PDF, în ordine.
 2. Fiecare semnatar, la rândul său, semnează cu tokenul personal prin **MoldSign**, prin puntea agentului
    **FleetView** de pe calculatorul său (vezi [fleet-manager](https://github.com/Akulav/fleet-manager)); aplicația
    emite un token de semnare de scurtă durată (`/api/sign/token`) pe care agentul îl validează.
 3. `pdfsig.js` verifică pe server integritatea, semnătura criptografică, lanțul certificatului până la o autoritate
    de încredere și marca temporală. Revocarea (OCSP / CRL) nu se verifică: ar cere acces la internet.
 
-## Editarea în pagină (opțional)
+## Spre informare
 
-Cu un server ONLYOFFICE Docs în rețeaua internă, `office.js` construiește configurația semnată (JWT) pentru editor,
-îi dă serverului de documente un link temporar spre fișier și primește înapoi versiunea salvată. Cine deschide
-primul documentul îl poate edita; ceilalți îl văd doar pentru citire până când blocarea se eliberează.
+Un document trimis spre informare (`documents.informare`, termen opțional în `review_until`) primește, la fiecare
+fișier Word / Excel, contribuțiile celor care îl văd (`file_contributions`): propria versiune (tot Word, respectiv
+Excel) și / sau un comentariu de cel mult 256 de caractere. Toate contribuțiile sunt vizibile celor care văd
+documentul și se descarcă prin `/api/contributions/:id` (aceeași regulă de acces). Editorul în pagină (ONLYOFFICE)
+din versiunile 1.x a fost eliminat.
 
 ## Asistenți AI (MCP)
 

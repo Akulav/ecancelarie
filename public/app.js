@@ -31,7 +31,6 @@ function clearSession() {
   store.docs = [];
   store.docsLoaded = false;
   store.dialog = null;
-  store.editor = null;
 }
 
 let toastTimer;
@@ -103,7 +102,8 @@ async function loadDocs() {
   store.docsLoaded = true;
 }
 // documentele mele (ca autor) cu semnarea refuzată: așteaptă o versiune nouă sau repunerea în circulație
-const refusedMine = () => (store.me ? store.docs.filter((d) => d.refusal && d.created_by === store.me.id) : []);
+// documentele mele (ca autor) cu un PDF a cărui semnare a fost refuzată: trebuie repuse în circulație
+const refusedMine = () => (store.me ? store.docs.filter((d) => d.refused && d.created_by === store.me.id) : []);
 const inboxCount = () => store.docs.filter((d) => d.unseen || d.mySign === 'pending').length + refusedMine().length;
 // Notificările se actualizează singure, fără reîncărcarea paginii.
 setInterval(() => {
@@ -407,9 +407,6 @@ function mailNote(m) {
   return parts.length ? 'E-mail netrimis — ' + parts.join('; ') : '';
 }
 
-// Formatele pe care le deschide editorul de documente (ONLYOFFICE); cele vechi doar pentru citire.
-const OFFICE_EDIT = ['docx', 'odt', 'xlsx', 'ods', 'pptx', 'odp', 'pdf'];
-const OFFICE_VIEW = [...OFFICE_EDIT, 'doc', 'rtf', 'txt', 'xls', 'csv', 'ppt'];
 const extName = (n) => ((/\.([a-z0-9]{1,5})$/i.exec(n) || [])[1] || '').toLowerCase();
 const fmtDay = (s) => (s ? s.split('-').reverse().join('.') : '');
 // absența în curs azi (sau null) și următoarea absență programată a unei persoane
@@ -456,22 +453,24 @@ const DOC_STEPS = [
   { label: 'Date generale', hint: 'Denumire, dată, număr', icon: 'file' },
   { label: 'Fișiere', hint: 'Ce se atașează', icon: 'clip' },
   { label: 'Etichete și acces', hint: 'Unde apare, cine îl vede', icon: 'shield' },
-  { label: 'Semnare și avizare', hint: 'Cine semnează, cine avizează', icon: 'pen' },
+  { label: 'Semnare și informare', hint: 'Cine semnează fiecare PDF', icon: 'pen' },
   { label: 'Verificare', hint: 'Totul dintr-o privire', icon: 'list' },
 ];
+// Familiile de fișiere: doar PDF-urile se semnează; Word și Excel pot fi trimise spre informare.
+const isPdfName = (n) => /\.pdf$/i.test(n);
+const INFORM_EXT = { word: ['doc', 'docx', 'odt', 'rtf'], excel: ['xls', 'xlsx', 'ods', 'csv'] };
+const informKind = (n) => Object.keys(INFORM_EXT).find((k) => INFORM_EXT[k].includes(extName(n))) || null;
+let newFileUid = 0;
 const DocForm = {
   components: { Modal, Icon },
-  // linkWith: documentul nou intră în pachetul acestui document (datele lui servesc drept punct de plecare)
-  props: { doc: Object, linkWith: Object },
+  props: { doc: Object },
   emits: ['close', 'saved'],
   data() {
     const d = this.doc;
-    const L = !d && this.linkWith;
+    // lanțul fiecărui PDF, după cheia fișierului: „f12” = fișier existent, „u3” = fișier adăugat acum
+    const chains = {};
+    if (d) for (const f of d.files) if (f.signers.length) chains['f' + f.id] = f.signers.map((s) => s.id);
     return {
-      // pachet: fiecare fișier nou devine un document separat, cu propriii semnatari; documentele rămân legate
-      split: false,
-      chains: [],
-      splitIdx: 0,
       steps: DOC_STEPS,
       step: 0,
       // cel mai departe pas atins: până acolo se poate sări direct din bara de pași
@@ -481,21 +480,23 @@ const DocForm = {
       userFilter: '',
       signFilter: '',
       newFiles: [],
-      needsSign: d ? d.signers.length > 0 : false,
-      needsReview: d ? !!d.review_until : false,
+      chains,
+      // PDF-ul al cărui lanț se editează acum
+      activeKey: Object.keys(chains)[0] || '',
+      needsInform: d ? d.informare : false,
+      informDeadline: d ? !!d.review_until : true,
       noDate: d ? !d.doc_date : false,
       form: {
         title: d ? d.title : '',
-        number: d ? d.number : L ? L.number : '',
-        doc_date: d && d.doc_date ? d.doc_date : L && L.doc_date ? L.doc_date : today(),
+        number: d ? d.number : '',
+        doc_date: d && d.doc_date ? d.doc_date : today(),
         description: d ? d.description : '',
-        visibility: d ? d.visibility : L ? L.visibility : 'all',
-        tagIds: d ? [...d.tagIds] : L ? [...L.tagIds] : [],
-        unitIds: d ? [...d.unitIds] : L ? [...L.unitIds] : [],
-        userIds: d ? [...d.userIds] : L ? [...L.userIds] : [],
-        signerIds: d ? d.signers.map((s) => s.id) : [],
+        visibility: d ? d.visibility : 'all',
+        tagIds: d ? [...d.tagIds] : [],
+        unitIds: d ? [...d.unitIds] : [],
+        userIds: d ? [...d.userIds] : [],
         review_until: d && d.review_until ? d.review_until : addDays(7),
-        sign_until: d ? d.sign_until || '' : L ? L.sign_until || '' : '',
+        sign_until: d ? d.sign_until || '' : '',
         removeFileIds: [],
       },
     };
@@ -506,46 +507,56 @@ const DocForm = {
     people() {
       return this.match(this.userFilter, this.form.userIds);
     },
+    keptFiles() {
+      return this.doc ? this.doc.files.filter((f) => !this.form.removeFileIds.includes(f.id)) : [];
+    },
+    // toate fișierele documentului după salvare, cu cheia lor
+    entries() {
+      return [
+        ...this.keptFiles.map((f) => ({ key: 'f' + f.id, name: f.name, size: f.size, file: f, isNew: false })),
+        ...this.newFiles.map((f) => ({ key: 'u' + f.uid, name: f.file.name, size: f.file.size, isNew: true })),
+      ];
+    },
+    pdfs() {
+      return this.entries.filter((e) => isPdfName(e.name));
+    },
+    others() {
+      return this.entries.filter((e) => !isPdfName(e.name));
+    },
+    informFiles() {
+      return this.entries.filter((e) => informKind(e.name));
+    },
+    // PDF-urile trimise spre semnare (au un lanț, fie și gol deocamdată)
+    signed() {
+      return this.pdfs.filter((e) => this.chains[e.key]);
+    },
+    active() {
+      return this.pdfs.find((e) => e.key === this.activeKey && this.chains[e.key]) || null;
+    },
+    activeChain() {
+      return this.active ? this.chains[this.active.key] : [];
+    },
     signCandidates() {
       const q = this.signFilter.trim().toLowerCase();
       return store.users.filter((u) => !this.activeChain.includes(u.id) && (!q || u.full_name.toLowerCase().includes(q)));
     },
-    // pachetul se poate alege doar la un document nou, cu cel puțin două fișiere noi
-    canSplit() {
-      return !this.doc && this.newFiles.length > 1;
+    signatureCount() {
+      return this.signed.reduce((n, e) => n + this.chains[e.key].length, 0);
     },
-    isSplit() {
-      return this.split && this.canSplit;
-    },
-    // lanțul de semnare editat acum: al documentului sau, în pachet, al fișierului ales
-    activeChain() {
-      return this.isSplit ? this.chains[Math.min(this.splitIdx, this.chains.length - 1)] : this.form.signerIds;
-    },
-    splitTitles() {
-      const base = this.form.title.trim();
-      return this.newFiles.map((f) => {
-        const stem = f.name.replace(/\.[^.]+$/, '');
-        return base ? base + ' — ' + stem : stem;
-      });
-    },
-    // versiunile semnate fac parte din lanțul de semnare și nu se pot elimina de aici
-    keptFiles() {
-      return this.doc ? this.doc.files.filter((f) => !f.signed_by_name && !this.form.removeFileIds.includes(f.id)) : [];
-    },
-    reviewHint() {
-      const who = this.form.visibility === 'all' ? 'toți angajații' : 'persoanele și subdiviziunile selectate la „Acces”';
-      return 'Până la ' + fmtDay(this.form.review_until) + ', ' + who + ' pot deschide fișierele în editor și propune modificări sau comentarii; apoi documentul devine doar pentru citire, iar dvs. îl puteți modifica în continuare.' + (store.me.office ? '' : ' Atenție: editorul de documente nu este încă configurat (pagina „Setări”).');
+    informHint() {
+      const who = this.form.visibility === 'all' ? 'Toți angajații' : 'Cei care văd documentul (persoanele și subdiviziunile de la „Acces”)';
+      return who + ' pot încărca propria versiune a fișierelor Word / Excel și pot lăsa comentarii scurte (cel mult 256 de caractere)' + (this.informDeadline && this.form.review_until ? ', până la ' + fmtDay(this.form.review_until) + ' inclusiv.' : '.') + ' Toate versiunile și comentariile sunt vizibile celor care văd documentul.';
     },
     mailHint() {
       return store.me.mailEnabled
-        ? 'Persoana aflată la rând primește un e-mail și o notificare în aplicație. Semnatarii văd documentul indiferent de setările de vizibilitate.'
+        ? 'Primul semnatar al fiecărui PDF primește un e-mail și o notificare în aplicație. Semnatarii văd documentul indiferent de setările de vizibilitate.'
         : 'E-mailul nu este configurat (administratorul îl setează în pagina „Setări”): semnatarii vor fi anunțați doar în aplicație.';
     },
     last() {
       return this.steps.length - 1;
     },
     fileCount() {
-      return this.keptFiles.length + this.newFiles.length;
+      return this.entries.length;
     },
     // pentru pasul de verificare
     chosenTags() {
@@ -558,18 +569,23 @@ const DocForm = {
       const names = [...this.form.unitIds.map(unitName), ...this.form.userIds.map((id) => this.personName(id))];
       return names.length ? names.join(', ') : 'Doar autorul, semnatarii și administratorii';
     },
-    signers() {
-      return this.needsSign ? (this.isSplit ? this.chains.flat() : this.form.signerIds) : [];
-    },
     // un rezumat scurt sub fiecare pas din bară
     stepNotes() {
+      const s = this.signed.length;
       return [
         this.form.title ? this.form.title : '',
-        this.fileCount ? this.fileCount + (this.fileCount === 1 ? ' fișier' : ' fișiere') + (this.isSplit ? ' · pachet' : '') : '',
+        this.fileCount ? plural(this.fileCount, 'fișier', 'fișiere') + (this.pdfs.length ? ', ' + this.pdfs.length + ' PDF' : '') : '',
         this.form.visibility === 'all' ? 'toți angajații' : 'acces restrâns',
-        this.isSplit && this.signers.length ? 'semnatari pe fișiere' : this.signers.length ? this.signers.length + (this.signers.length === 1 ? ' semnatar' : ' semnatari') : this.needsReview ? 'avizare' : '',
+        [s ? s + ' PDF spre semnare' : '', this.needsInform ? 'informare' : ''].filter(Boolean).join(' · '),
         '',
       ];
+    },
+  },
+  watch: {
+    // un fișier eliminat își pierde și lanțul
+    entries(list) {
+      for (const k of Object.keys(this.chains)) if (!list.some((e) => e.key === k)) delete this.chains[k];
+      if (!this.informFiles.length) this.needsInform = false;
     },
   },
   methods: {
@@ -577,6 +593,7 @@ const DocForm = {
     today,
     fmtDay,
     extName,
+    plural,
     kindOf: (name) => EXT_KIND[extName(name)] || 'other',
     // Câmpurile obligatorii ale pasului curent (doar el este afișat) trebuie completate înainte de a merge mai departe.
     paneValid() {
@@ -588,15 +605,17 @@ const DocForm = {
           return false;
         }
       }
-      if (this.step === 3 && this.isSplit && this.needsSign && this.chains.some((c) => !c.length)) {
-        const i = this.chains.findIndex((c) => !c.length);
-        this.splitIdx = i;
-        toast('Alegeți semnatarii pentru „' + this.newFiles[i].name + '”.', true);
-        return false;
-      }
-      if (this.step === 3 && this.needsReview && !this.form.review_until) {
-        toast('Alegeți termenul de avizare.', true);
-        return false;
+      if (this.step === 3) {
+        const empty = this.signed.find((e) => !this.chains[e.key].length);
+        if (empty) {
+          this.activeKey = empty.key;
+          toast('Alegeți cine semnează „' + empty.name + '” sau debifați „Spre semnare”.', true);
+          return false;
+        }
+        if (this.needsInform && this.informDeadline && !this.form.review_until) {
+          toast('Alegeți termenul informării sau debifați „Cu termen”.', true);
+          return false;
+        }
       }
       return true;
     },
@@ -611,7 +630,7 @@ const DocForm = {
       this.reached = Math.max(this.reached, i);
       this.$nextTick(() => {
         const el = this.$refs.pane && this.$refs.pane.querySelector('input:not([type=checkbox]):not([type=hidden]):not(:disabled), textarea');
-        if (el && this.step < this.last) el.focus();
+        if (el && this.step < this.last && this.step !== 3) el.focus();
       });
     },
     // Enter sau butonul principal: pasul următor, iar la final salvarea
@@ -635,19 +654,42 @@ const DocForm = {
       const u = store.users.find((x) => x.id === id) || (this.doc && this.doc.signers.find((s) => s.id === id));
       return u ? u.full_name || u.name : '—';
     },
-    hasSigned(id) {
-      return !!this.doc && this.doc.signers.some((s) => s.id === id && s.signed_at);
+    signerOf(e, id) {
+      return e && e.file ? e.file.signers.find((s) => s.id === id) : null;
+    },
+    hasSigned(e, id) {
+      return !!(this.signerOf(e, id) || {}).signed_at;
     },
     // un semnatar cu contul dezactivat nu mai poate semna: lanțul rămâne blocat până este eliminat
-    inactive(id) {
-      const s = this.doc && this.doc.signers.find((x) => x.id === id);
+    inactive(e, id) {
+      const s = this.signerOf(e, id);
       return !!s && !s.active && !s.signed_at;
     },
     away(id) {
-      const a = !this.hasSigned(id) && absenceNow(id);
+      const a = absenceNow(id);
       if (!a) return '';
       const sub = a.substitute_id && userName(a.substitute_id);
       return a.kind.toLowerCase() + ' până la ' + fmtDay(a.to_date) + (sub ? '; semnează înlocuitorul, ' + sub : '; semnează la final');
+    },
+    // „Spre semnare” pentru un PDF: pornește lanțul lui (gol) și îl deschide pentru alegerea semnatarilor
+    toggleSign(e) {
+      if (this.chains[e.key]) {
+        if (this.chains[e.key].some((id) => this.hasSigned(e, id))) return toast('„' + e.name + '” are deja semnături; puteți doar modifica ordinea celor care nu au semnat.', true);
+        delete this.chains[e.key];
+        if (this.activeKey === e.key) this.activeKey = (this.signed[0] || {}).key || '';
+      } else {
+        this.chains[e.key] = [];
+        this.activeKey = e.key;
+        this.signFilter = '';
+      }
+    },
+    chainNames(e) {
+      return (this.chains[e.key] || []).map((id) => this.personName(id)).join(' → ');
+    },
+    // aceiași semnatari ca la PDF-ul activ, pentru toate PDF-urile spre semnare (de completat apoi individual)
+    copyToAll() {
+      for (const e of this.signed) if (e.key !== this.activeKey && !this.chains[e.key].some((id) => this.hasSigned(e, id))) this.chains[e.key] = [...this.activeChain];
+      toast('Semnatarii au fost copiați la toate PDF-urile spre semnare.');
     },
     dragLeave(e) {
       if (!e.currentTarget.contains(e.relatedTarget)) this.dragging = false;
@@ -662,31 +704,43 @@ const DocForm = {
     // Fișierele se adună la fiecare alegere, deci se pot adăuga pe rând .docx, .pdf etc.
     addFiles(list) {
       for (const f of list) {
-        if (this.newFiles.some((x) => x.name === f.name && x.size === f.size)) continue;
+        if (this.newFiles.some((x) => x.file.name === f.name && x.file.size === f.size)) continue;
         if (this.newFiles.length >= 10) return toast('Cel mult 10 fișiere noi la o salvare.', true);
         if (f.size > 50 * 1024 * 1024) toast('„' + f.name + '” depășește 50 MB.', true);
-        else {
-          this.newFiles.push(f);
-          this.chains.push([]);
-        }
+        else this.newFiles.push({ file: f, uid: ++newFileUid });
       }
     },
     drop(e) {
       this.dragging = false;
       this.addFiles(e.dataTransfer.files);
     },
-    removeNew(i) {
-      this.newFiles.splice(i, 1);
-      this.chains.splice(i, 1);
-      if (this.splitIdx >= this.newFiles.length) this.splitIdx = Math.max(0, this.newFiles.length - 1);
+    removeKept(f) {
+      if (f.signers.some((s) => s.signed_at)) return toast('„' + f.name + '” a fost deja semnat și nu mai poate fi eliminat.', true);
+      this.form.removeFileIds.push(f.id);
     },
     async save() {
-      const fd = new FormData();
       if (!this.form.title.trim()) return this.go(0);
-      if (this.needsReview && !this.form.review_until) return toast('Alegeți termenul de avizare.', true);
-      if (this.isSplit) return this.saveSplit();
-      fd.append('data', JSON.stringify({ ...this.form, link_with: !this.doc && this.linkWith ? this.linkWith.id : null, signerIds: this.needsSign ? this.form.signerIds : [], sign_until: this.needsSign ? this.form.sign_until : '', review_until: this.needsReview ? this.form.review_until : '', doc_date: this.noDate ? '' : this.form.doc_date }));
-      for (const f of this.newFiles) fd.append('files', f);
+      if (!this.paneValid()) return;
+      // cheile fișierelor noi devin „n” + poziția lor în lista încărcată acum
+      const signers = {};
+      for (const e of this.signed) {
+        const key = e.isNew ? 'n' + this.newFiles.findIndex((x) => 'u' + x.uid === e.key) : e.key;
+        signers[key] = this.chains[e.key];
+      }
+      const anySign = this.signed.length > 0;
+      const fd = new FormData();
+      fd.append(
+        'data',
+        JSON.stringify({
+          ...this.form,
+          signers,
+          sign_until: anySign ? this.form.sign_until : '',
+          informare: this.needsInform,
+          review_until: this.needsInform && this.informDeadline ? this.form.review_until : '',
+          doc_date: this.noDate ? '' : this.form.doc_date,
+        })
+      );
+      for (const f of this.newFiles) fd.append('files', f.file);
       this.busy = true;
       try {
         const r = await api(this.doc ? '/api/documents/' + this.doc.id : '/api/documents', { method: this.doc ? 'PUT' : 'POST', form: fd });
@@ -699,51 +753,9 @@ const DocForm = {
       }
       this.busy = false;
     },
-    // Pachetul: câte un document pentru fiecare fișier, pe rând; primul pornește pachetul, celelalte se leagă de el.
-    async saveSplit() {
-      if (this.needsSign && this.chains.some((c) => !c.length)) {
-        this.go(3);
-        return toast('Fiecare fișier are nevoie de cel puțin un semnatar (sau dezactivați semnarea).', true);
-      }
-      this.busy = true;
-      let first = this.linkWith ? this.linkWith.id : null;
-      let done = 0;
-      const notes = [];
-      try {
-        for (let i = 0; i < this.newFiles.length; i++) {
-          const fd = new FormData();
-          fd.append('data', JSON.stringify({
-            ...this.form,
-            title: this.splitTitles[i],
-            link_with: first,
-            signerIds: this.needsSign ? this.chains[i] : [],
-            sign_until: this.needsSign ? this.form.sign_until : '',
-            review_until: this.needsReview ? this.form.review_until : '',
-            doc_date: this.noDate ? '' : this.form.doc_date,
-          }));
-          fd.append('files', this.newFiles[i]);
-          const r = await api('/api/documents', { method: 'POST', form: fd });
-          if (!first) first = r.id;
-          done++;
-          const n = mailNote(r.mail);
-          if (n && !notes.includes(n)) notes.push(n);
-        }
-        toast(notes[0] || 'Au fost adăugate ' + done + ' documente legate.', !!notes.length);
-        await loadDocs();
-        this.$emit('saved');
-      } catch (e) {
-        // documentele deja salvate rămân (și legate); restul se poate adăuga cu „Adaugă document legat”
-        if (done) {
-          toast(done + ' din ' + this.newFiles.length + ' documente au fost adăugate; „' + this.newFiles[done].name + '”: ' + e.message, true);
-          await loadDocs().catch(() => {});
-          this.$emit('saved');
-        } else toast(e.message, true);
-      }
-      this.busy = false;
-    },
   },
   template: /*html*/ `
-    <Modal xl :title="doc ? 'Modifică documentul' : linkWith ? 'Document legat nou' : 'Document nou'" :busy="busy" @close="$emit('close')" @submit="submit">
+    <Modal xl :title="doc ? 'Modifică documentul' : 'Document nou'" :busy="busy" @close="$emit('close')" @submit="submit">
       <div class="wizard">
         <ol class="wsteps" aria-label="Pașii formularului">
           <li v-for="(s, i) in steps" :key="i" class="stp" :class="{ cur: i === step, done: i < step || (i <= reached && i !== step && doc), open: i <= reached + 1 || doc || i === last }">
@@ -756,7 +768,6 @@ const DocForm = {
         </ol>
         <div class="stp-bar" aria-hidden="true"><span :style="{ width: (step / last) * 100 + '%' }"></span></div>
 
-        <p v-if="linkWith && !doc" class="link-note"><Icon name="link" />Se leagă de „{{ linkWith.title }}”: apar împreună, dar fiecare are semnatarii lui.</p>
         <div ref="pane" class="step-pane" :key="step">
           <!-- 1. date generale -->
           <template v-if="step === 0">
@@ -777,7 +788,7 @@ const DocForm = {
 
           <!-- 2. fișiere -->
           <template v-else-if="step === 1">
-            <div class="pane-head"><span class="pane-ico"><Icon name="clip" /></span><div><h3>Fișierele documentului</h3><p>PDF, Word, Excel, imagini… cel mult 10 fișiere noi, câte 50 MB.</p></div><span v-if="fileCount" class="pill">{{ fileCount }}</span></div>
+            <div class="pane-head"><span class="pane-ico"><Icon name="clip" /></span><div><h3>Fișierele documentului</h3><p>Se semnează doar PDF-urile; fișierele Word și Excel pot fi trimise spre informare. Cel mult 10 fișiere noi, câte 50 MB.</p></div><span v-if="fileCount" class="pill">{{ fileCount }}</span></div>
             <div class="drop big" :class="{ over: dragging }" role="button" tabindex="0" @keydown.enter.prevent="$refs.files.click()" @keydown.space.prevent="$refs.files.click()"
               @dragover.prevent="dragging = true" @dragleave="dragLeave" @drop.prevent="drop" @click="$refs.files.click()">
               <input ref="files" type="file" multiple hidden @change="addFiles($event.target.files); $event.target.value = ''" />
@@ -797,20 +808,16 @@ const DocForm = {
               <li v-for="f in keptFiles" :key="'k' + f.id">
                 <span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span>
                 <span class="fname">{{ f.name }}</span><span class="muted small">{{ fmtSize(f.size) }}</span>
-                <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="form.removeFileIds.push(f.id)"><Icon name="trash" /></button>
+                <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="removeKept(f)"><Icon name="trash" /></button>
               </li>
-              <li v-for="(f, i) in newFiles" :key="'n' + i">
-                <span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span>
-                <span class="fname">{{ f.name }}</span><span class="badge new">nou</span><span class="muted small">{{ fmtSize(f.size) }}</span>
-                <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="removeNew(i)"><Icon name="trash" /></button>
+              <li v-for="(f, i) in newFiles" :key="'n' + f.uid">
+                <span class="ext" :class="kindOf(f.file.name)">{{ extName(f.file.name) || 'fișier' }}</span>
+                <span class="fname">{{ f.file.name }}</span><span class="badge new">nou</span><span class="muted small">{{ fmtSize(f.file.size) }}</span>
+                <button type="button" class="icon-btn danger" title="Elimină" aria-label="Elimină fișierul" @click="newFiles.splice(i, 1)"><Icon name="trash" /></button>
               </li>
             </ul>
-            <label v-if="canSplit" class="split-opt" :class="{ on: split }">
-              <input type="checkbox" v-model="split" />
-              <span class="split-ico"><Icon name="link" /></span>
-              <span><b>Semnatari diferiți pe fișiere</b><span class="muted small">Fiecare fișier devine un document separat, cu semnatarii lui, iar documentele rămân legate într-un pachet. Se semnează în paralel.</span></span>
-            </label>
-            <p v-else class="muted small hint center">Puteți continua și fără fișiere (ex. un document doar cu descriere) și le adăuga mai târziu.</p>
+            <p v-if="pdfs.length > 1" class="muted small hint center">La pasul „Semnare și informare” alegeți, pentru fiecare PDF în parte, dacă se semnează, cine îl semnează și în ce ordine.</p>
+            <p v-else-if="!fileCount" class="muted small hint center">Puteți continua și fără fișiere (ex. un document doar cu descriere) și le adăuga mai târziu.</p>
           </template>
 
           <!-- 3. etichete și acces -->
@@ -861,53 +868,64 @@ const DocForm = {
             </section>
           </div>
 
-          <!-- 4. semnare și avizare -->
-          <div v-else-if="step === 3" class="fgrid2">
-            <section class="fsec" :class="{ active: needsSign }">
-              <div class="fsec-head"><span class="fnum"><Icon name="pen" /></span><div><h3>Semnare</h3><p>Semnătură digitală, pe rând</p></div>
-                <label class="switch" title="Documentul trebuie semnat digital"><input type="checkbox" v-model="needsSign" aria-label="Documentul trebuie semnat digital" /><span></span></label>
-              </div>
-              <template v-if="needsSign">
-                <div v-if="isSplit" class="split-tabs" role="tablist" aria-label="Fișierul pentru care alegeți semnatarii">
-                  <button v-for="(f, i) in newFiles" :key="i" type="button" role="tab" :aria-selected="i === splitIdx ? 'true' : 'false'" :class="{ on: i === splitIdx, empty: !chains[i].length }" @click="splitIdx = i">
-                    <span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span><span class="fname">{{ f.name }}</span><span class="pill">{{ chains[i].length }}</span>
-                  </button>
-                </div>
-                <ol v-if="activeChain.length" class="signorder chain">
-                  <li v-for="(id, i) in activeChain" :key="id" :class="{ signed: hasSigned(id) }">
-                    <span class="step">{{ i + 1 }}</span>
-                    <span class="fname">{{ personName(id) }} <span v-if="hasSigned(id)" class="muted small">(a semnat)</span><span v-else-if="inactive(id)" class="warn small">(cont dezactivat — eliminați sau înlocuiți)</span><span v-else-if="away(id)" class="warn small">(absent: {{ away(id) }})</span></span>
-                    <button type="button" class="icon-btn" :disabled="i === 0" @click="move(i, -1)" title="Mută mai sus" aria-label="Mută mai sus">↑</button>
-                    <button type="button" class="icon-btn" :disabled="i === activeChain.length - 1" @click="move(i, 1)" title="Mută mai jos" aria-label="Mută mai jos">↓</button>
-                    <button type="button" class="icon-btn danger" :disabled="hasSigned(id)" @click="activeChain.splice(i, 1)" title="Elimină" aria-label="Elimină semnatarul"><Icon name="trash" /></button>
-                  </li>
-                </ol>
-                <p v-else class="muted small">{{ isSplit ? 'Adăugați semnatarii pentru „' + newFiles[splitIdx].name + '”, în ordinea în care trebuie să semneze.' : 'Adăugați semnatarii în ordinea în care trebuie să semneze.' }}</p>
-                <div class="pickbox mt10">
-                  <input v-model="signFilter" placeholder="Adaugă semnatar: caută după nume…" @keydown.enter.prevent />
-                  <div class="scroll short">
-                    <button v-for="u in signCandidates" :key="u.id" type="button" class="side-item" @click="activeChain.push(u.id)">
-                      <span>+ {{ u.full_name }} <span v-if="!u.email" class="muted small">(fără e-mail)</span><span v-if="away(u.id)" class="warn small">(absent: {{ away(u.id) }})</span></span>
-                    </button>
+          <!-- 4. semnare (pe fiecare PDF) și informare (Word / Excel) -->
+          <div v-else-if="step === 3" class="sign-step">
+            <section class="fsec" :class="{ active: signed.length }">
+              <div class="fsec-head"><span class="fnum"><Icon name="pen" /></span><div><h3>Spre semnare</h3><p>Doar PDF-uri · fiecare cu semnatarii și ordinea lui</p></div><span v-if="signed.length" class="pill">{{ signed.length }} din {{ pdfs.length }}</span></div>
+              <p v-if="!pdfs.length" class="muted small hint">Documentul nu are fișiere PDF, deci nu se poate semna. Adăugați PDF-ul la pasul „Fișiere”.</p>
+              <div v-else class="pdf-list">
+                <div v-for="e in pdfs" :key="e.key" class="pdf-card" :class="{ on: chains[e.key], cur: active && active.key === e.key }">
+                  <div class="pdf-card-head">
+                    <label class="check pdf-toggle"><input type="checkbox" :checked="!!chains[e.key]" @change="toggleSign(e)" /><span>Spre semnare</span></label>
+                    <span class="ext pdf">pdf</span>
+                    <span class="fname" :title="e.name">{{ e.name }}</span>
+                    <span v-if="e.isNew" class="badge new">nou</span>
+                    <button v-if="chains[e.key] && !(active && active.key === e.key)" type="button" class="btn link sm" @click="activeKey = e.key; signFilter = ''">{{ chains[e.key].length ? 'Modifică semnatarii' : 'Alege semnatarii' }}</button>
+                  </div>
+                  <p v-if="chains[e.key] && !(active && active.key === e.key)" class="pdf-card-sum small" :class="chains[e.key].length ? 'muted' : 'warn'">{{ chains[e.key].length ? chainNames(e) : 'Niciun semnatar ales încă.' }}</p>
+                  <div v-if="active && active.key === e.key" class="pdf-card-body">
+                    <ol v-if="activeChain.length" class="signorder chain">
+                      <li v-for="(id, i) in activeChain" :key="id" :class="{ signed: hasSigned(e, id) }">
+                        <span class="step">{{ i + 1 }}</span>
+                        <span class="fname">{{ personName(id) }} <span v-if="hasSigned(e, id)" class="muted small">(a semnat)</span><span v-else-if="inactive(e, id)" class="warn small">(cont dezactivat — eliminați sau înlocuiți)</span><span v-else-if="away(id)" class="warn small">(absent: {{ away(id) }})</span></span>
+                        <button type="button" class="icon-btn" :disabled="i === 0" @click="move(i, -1)" title="Mută mai sus" aria-label="Mută mai sus">↑</button>
+                        <button type="button" class="icon-btn" :disabled="i === activeChain.length - 1" @click="move(i, 1)" title="Mută mai jos" aria-label="Mută mai jos">↓</button>
+                        <button type="button" class="icon-btn danger" :disabled="hasSigned(e, id)" @click="activeChain.splice(i, 1)" title="Elimină" aria-label="Elimină semnatarul"><Icon name="trash" /></button>
+                      </li>
+                    </ol>
+                    <p v-else class="muted small">Adăugați semnatarii acestui PDF în ordinea în care trebuie să semneze.</p>
+                    <div class="pickbox mt10">
+                      <input v-model="signFilter" placeholder="Adaugă semnatar: caută după nume…" @keydown.enter.prevent />
+                      <div class="scroll short">
+                        <button v-for="u in signCandidates" :key="u.id" type="button" class="side-item" @click="activeChain.push(u.id)">
+                          <span>+ {{ u.full_name }} <span v-if="!u.email" class="muted small">(fără e-mail)</span><span v-if="away(u.id)" class="warn small">(absent: {{ away(u.id) }})</span></span>
+                        </button>
+                      </div>
+                    </div>
+                    <button v-if="signed.length > 1 && activeChain.length" type="button" class="btn link sm mt4" @click="copyToAll">Aceiași semnatari la toate PDF-urile spre semnare</button>
                   </div>
                 </div>
-                <label class="field mt10 mb0 due-field"><span>Termen de semnare <span class="opt">(opțional)</span></span>
+              </div>
+              <p v-if="others.length" class="muted small hint">Nu se semnează: {{ others.map((e) => e.name).join(', ') }}.</p>
+              <template v-if="signed.length">
+                <label class="field mt10 mb0 due-field"><span>Termen de semnare <span class="opt">(opțional, pentru toate PDF-urile)</span></span>
                   <span class="input-btn"><input v-model="form.sign_until" type="date" :min="doc ? undefined : today()" /><button v-if="form.sign_until" type="button" class="btn link sm" @click="form.sign_until = ''">Fără termen</button></span>
                 </label>
-                <p v-if="isSplit" class="muted small hint">Fiecare fișier are lanțul lui: semnăturile pe fișiere diferite se fac în paralel.</p>
-                <p class="muted small hint">Fiecare semnatar semnează versiunea curentă, apoi vine rândul următorului. Cine este absent semnează la final, iar dacă are înlocuitor, semnează înlocuitorul. <template v-if="form.sign_until">Cu o zi înainte de termen și apoi zilnic, persoana aflată la rând primește o reamintire.</template> {{ mailHint }}</p>
+                <p class="muted small hint">Fiecare PDF se semnează pe rând de semnatarii lui; PDF-urile diferite se semnează în paralel. Aceeași persoană poate semna mai multe PDF-uri: le semnează pe fiecare. Cine este absent semnează la final, iar dacă are înlocuitor, semnează înlocuitorul. <template v-if="form.sign_until">Cu o zi înainte de termen și apoi zilnic, cei aflați la rând primesc o reamintire.</template> {{ mailHint }}</p>
               </template>
-              <p v-else class="muted small hint">Activați dacă documentul trebuie semnat de una sau mai multe persoane, în ordine.</p>
             </section>
-            <section class="fsec" :class="{ active: needsReview }">
-              <div class="fsec-head"><span class="fnum"><Icon name="review" /></span><div><h3>Avizare</h3><p>Observații și propuneri în editor, până la termen</p></div>
-                <label class="switch" title="Documentul este trimis spre avizare"><input type="checkbox" v-model="needsReview" aria-label="Documentul este trimis spre avizare" /><span></span></label>
+            <section class="fsec" :class="{ active: needsInform }">
+              <div class="fsec-head"><span class="fnum"><Icon name="review" /></span><div><h3>Spre informare</h3><p>Versiuni și comentarii la fișierele Word / Excel</p></div>
+                <label class="switch" title="Documentul este trimis spre informare"><input type="checkbox" v-model="needsInform" :disabled="!informFiles.length" aria-label="Documentul este trimis spre informare" /><span></span></label>
               </div>
-              <template v-if="needsReview">
-                <label class="field mb0"><span>Termen de avizare (inclusiv)</span><input v-model="form.review_until" type="date" :min="doc ? undefined : today()" required /></label>
-                <p class="muted small hint">{{ reviewHint }}</p>
+              <template v-if="needsInform">
+                <p class="small">Fișierele: <b>{{ informFiles.map((e) => e.name).join(', ') }}</b></p>
+                <label class="check"><input type="checkbox" v-model="informDeadline" /><span>Cu termen</span></label>
+                <label v-if="informDeadline" class="field mb0"><span>Termen (inclusiv)</span><input v-model="form.review_until" type="date" :min="doc ? undefined : today()" required /></label>
+                <p class="muted small hint">{{ informHint }}</p>
               </template>
-              <p v-else class="muted small hint">Activați pentru a cere observații: fiecare deschide fișierul în editor, pe rând. La documentele Word modificările apar ca propuneri, pe care le acceptați sau le respingeți.</p>
+              <p v-else-if="!informFiles.length" class="muted small hint">Adăugați un fișier Word sau Excel la pasul „Fișiere” ca să îl puteți trimite spre informare.</p>
+              <p v-else class="muted small hint">Activați ca cei care văd documentul să poată încărca propria versiune a fișierelor Word / Excel și să lase comentarii.</p>
             </section>
           </div>
 
@@ -923,10 +941,8 @@ const DocForm = {
               </div>
               <div class="rv">
                 <div class="rv-head"><Icon name="clip" /><b>Fișiere</b><button type="button" class="btn link sm" @click="go(1)">Modifică</button></div>
-                <p v-if="isSplit" class="rv-line"><Icon name="link" />Pachet: {{ newFiles.length }} documente legate</p>
                 <ul v-if="fileCount" class="rv-files">
-                  <li v-for="f in keptFiles" :key="'k' + f.id"><span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span>{{ f.name }}</li>
-                  <li v-for="(f, i) in newFiles" :key="'n' + i"><span class="ext" :class="kindOf(f.name)">{{ extName(f.name) || 'fișier' }}</span>{{ f.name }} <span class="badge new">nou</span></li>
+                  <li v-for="e in entries" :key="e.key"><span class="ext" :class="kindOf(e.name)">{{ extName(e.name) || 'fișier' }}</span>{{ e.name }} <span v-if="e.isNew" class="badge new">nou</span></li>
                 </ul>
                 <p v-else class="warn small">Niciun fișier atașat.</p>
               </div>
@@ -939,23 +955,17 @@ const DocForm = {
                 <div class="rv-line"><Icon :name="form.visibility === 'all' ? 'globe' : 'lock'" />{{ accessText }}</div>
               </div>
               <div class="rv">
-                <div class="rv-head"><Icon name="pen" /><b>Semnare și avizare</b><button type="button" class="btn link sm" @click="go(3)">Modifică</button></div>
-                <template v-if="isSplit && needsSign">
-                  <div v-for="(f, k) in newFiles" :key="k" class="rv-split">
-                    <div class="small"><b>{{ splitTitles[k] }}</b></div>
-                    <ol class="rv-chain"><li v-for="(id, i) in chains[k]" :key="id"><span class="step">{{ i + 1 }}</span>{{ personName(id) }}</li></ol>
-                  </div>
-                </template>
-                <ol v-else-if="signers.length" class="rv-chain">
-                  <li v-for="(id, i) in signers" :key="id"><span class="step">{{ i + 1 }}</span>{{ personName(id) }}</li>
-                </ol>
-                <p v-else class="muted small">Fără semnare.</p>
-                <div v-if="signers.length" class="rv-line"><Icon name="clock" />{{ form.sign_until ? 'Termen de semnare: ' + fmtDay(form.sign_until) : 'Fără termen de semnare' }}</div>
-                <div class="rv-line"><Icon name="review" />{{ needsReview ? 'Avizare până la ' + fmtDay(form.review_until) + ' inclusiv' : 'Fără avizare' }}</div>
+                <div class="rv-head"><Icon name="pen" /><b>Semnare și informare</b><button type="button" class="btn link sm" @click="go(3)">Modifică</button></div>
+                <div v-for="e in signed" :key="e.key" class="rv-split">
+                  <div class="small"><span class="ext pdf">pdf</span> <b>{{ e.name }}</b></div>
+                  <ol class="rv-chain"><li v-for="(id, i) in chains[e.key]" :key="id"><span class="step">{{ i + 1 }}</span>{{ personName(id) }}</li></ol>
+                </div>
+                <p v-if="!signed.length" class="muted small">Fără semnare.</p>
+                <div v-if="signed.length" class="rv-line"><Icon name="clock" />{{ form.sign_until ? 'Termen de semnare: ' + fmtDay(form.sign_until) : 'Fără termen de semnare' }}</div>
+                <div class="rv-line"><Icon name="review" />{{ needsInform ? 'Spre informare' + (informDeadline && form.review_until ? ' până la ' + fmtDay(form.review_until) + ' inclusiv' : ', fără termen') : 'Fără informare' }}</div>
               </div>
             </div>
-            <p v-if="isSplit" class="muted small hint center">La salvare se creează {{ newFiles.length }} documente legate{{ needsSign ? ', iar primul semnatar al fiecăruia este anunțat' : '' }}.</p>
-            <p v-else-if="signers.length" class="muted small hint center">{{ doc ? 'Dacă se schimbă persoana aflată la rând, ea este anunțată la salvare.' : 'La salvare, ' + personName(signers[0]) + ' este anunțat(ă) că trebuie să semneze.' }}</p>
+            <p v-if="signed.length" class="muted small hint center">{{ doc ? 'Dacă se schimbă persoana aflată la rând la un PDF, ea este anunțată la salvare.' : 'La salvare, primul semnatar al fiecărui PDF este anunțat că trebuie să semneze.' }}</p>
           </template>
         </div>
       </div>
@@ -967,7 +977,7 @@ const DocForm = {
         <button v-else-if="!doc && step > 0 && step < last - 1" type="button" class="btn ghost" :disabled="busy" @click="go(last)">Sari la verificare</button>
         <button class="btn primary" :disabled="busy">
           <template v-if="step < last">Înainte<Icon name="right" /></template>
-          <template v-else>{{ busy ? 'Se salvează…' : doc ? 'Salvează modificările' : isSplit ? 'Adaugă ' + newFiles.length + ' documente' : 'Adaugă documentul' }}</template>
+          <template v-else>{{ busy ? 'Se salvează…' : doc ? 'Salvează modificările' : 'Adaugă documentul' }}</template>
         </button>
       </template>
     </Modal>`,
@@ -1177,151 +1187,11 @@ const SignatureCheck = {
 // Datele din baza de date sunt în UTC ('AAAA-LL-ZZ OO:MM:SS'); le afișăm în ora locală.
 const fmtDateTime = (s) => new Date(s.replace(' ', 'T') + 'Z').toLocaleString('ro-RO', { dateStyle: 'short', timeStyle: 'short' });
 
-const isPdfName = (n) => /\.pdf$/i.test(n);
 // Rândul din listă arată doar esențialul, pe coloane fixe (data, denumirea, starea, numărul de fișiere);
 // detaliile, fișierele, semnarea și acțiunile apar la extinderea rândului.
 const DOC_TAGS_IN_ROW = 3;
 
-// ---------- editorul de documente (ONLYOFFICE) ----------
-// Scriptul editorului vine de pe serverul de documente din rețeaua internă și se încarcă o singură dată.
-let docsApiLoad = null;
-function loadDocsApi(url) {
-  if (window.DocsAPI) return Promise.resolve();
-  if (docsApiLoad && docsApiLoad.url === url) return docsApiLoad.p;
-  const p = new Promise((resolve, reject) => {
-    const s = document.createElement('script');
-    s.src = url;
-    s.async = true;
-    s.onload = () => (window.DocsAPI ? resolve() : reject(new Error('Scriptul editorului s-a încărcat, dar nu este cel așteptat. Verificați adresa serverului de documente din „Setări”.')));
-    s.onerror = () => {
-      docsApiLoad = null;
-      s.remove();
-      reject(new Error('Serverul de documente nu răspunde (' + new URL(url).origin + '). Verificați că este pornit și că adresa din „Setări” este corectă.'));
-    };
-    document.head.appendChild(s);
-  });
-  docsApiLoad = { url, p };
-  return p;
-}
-
-// Fereastra editorului, pe tot ecranul. Cine o deschide primul poate modifica fișierul; ceilalți îl văd
-// doar pentru citire și sunt anunțați când se eliberează. Semnalul de viață (la 30 s) păstrează blocarea.
-const OfficeEditor = {
-  components: { Icon },
-  props: { fileId: Number },
-  emits: ['close'],
-  data: () => ({ info: null, error: '', ready: false, canTake: false, lost: false }),
-  computed: {
-    state() {
-      const i = this.info;
-      if (!i) return null;
-      if (i.mode === 'edit' && i.review) {
-        return {
-          label: 'Avizare · modificări urmărite',
-          cls: 'amber',
-          icon: 'review',
-          note: 'Modificările dvs. apar ca propuneri; autorul le acceptă sau le respinge.' + (i.reviewUntil ? ' Termen: ' + fmtDay(i.reviewUntil) + '.' : '') + ' Se salvează automat.',
-        };
-      }
-      if (i.mode === 'edit') return { label: 'Editare', cls: 'green', icon: 'edit', note: 'Cât timp editorul este deschis, ceilalți văd fișierul doar pentru citire. Modificările se salvează automat.' };
-      return { label: 'Doar citire', cls: 'gray', icon: 'lock', note: i.reason || '' };
-    },
-  },
-  async mounted() {
-    this.onKey = (e) => e.key === 'Escape' && !this.editor && this.close();
-    document.addEventListener('keydown', this.onKey);
-    document.body.classList.add('noscroll');
-    await this.open(false);
-    this.timer = setInterval(() => this.beat(), 30000);
-  },
-  beforeUnmount() {
-    clearInterval(this.timer);
-    document.removeEventListener('keydown', this.onKey);
-    document.body.classList.remove('noscroll');
-    this.destroy();
-  },
-  methods: {
-    async open(viewOnly) {
-      this.destroy();
-      Object.assign(this, { ready: false, error: '', canTake: false, lost: false });
-      try {
-        const info = await api('/api/office/' + this.fileId + '/config' + (viewOnly ? '?view=1' : ''));
-        this.info = info;
-        await loadDocsApi(info.scriptUrl);
-        // editorul înlocuiește elementul primit cu propriul iframe, deci îi dăm unul pe care Vue nu îl gestionează
-        const host = this.$refs.host;
-        if (!host) return;
-        host.textContent = '';
-        const ph = document.createElement('div');
-        ph.id = 'oo-' + this.fileId + '-' + Date.now();
-        host.appendChild(ph);
-        this.editor = new window.DocsAPI.DocEditor(ph.id, {
-          ...info.config,
-          width: '100%',
-          height: '100%',
-          type: 'desktop',
-          events: {
-            onAppReady: () => (this.ready = true),
-            onDocumentReady: () => (this.ready = true),
-            onError: (e) => (this.error = 'Editorul a raportat o eroare: ' + ((e && e.data && e.data.errorDescription) || 'necunoscută') + '.'),
-          },
-        });
-      } catch (e) {
-        this.error = e.message;
-      }
-    },
-    destroy() {
-      if (!this.editor) return;
-      try {
-        this.editor.destroyEditor();
-      } catch {}
-      this.editor = null;
-    },
-    async beat() {
-      if (!this.info || this.error) return;
-      try {
-        const r = await api('/api/office/' + this.fileId + '/heartbeat', { method: 'POST', body: { editing: this.info.mode === 'edit' } });
-        if (this.info.mode === 'edit') this.lost = !r.mine;
-        else {
-          this.canTake = !!r.free;
-          if (r.lockedBy) this.info.reason = r.lockedBy.name + ' lucrează acum la acest fișier.';
-          else if (r.free) this.info.reason = 'Fișierul s-a eliberat: îl puteți deschide pentru editare.';
-        }
-      } catch {}
-    },
-    close() {
-      const editing = this.info && this.info.mode === 'edit';
-      this.$emit('close');
-      // serverul de documente salvează la câteva secunde după închidere; reîmprospătăm apoi lista
-      if (editing) {
-        toast('Modificările se salvează automat în câteva secunde.');
-        setTimeout(() => loadDocs().catch(() => {}), 12000);
-        setTimeout(() => loadDocs().catch(() => {}), 30000);
-      }
-    },
-  },
-  template: /*html*/ `
-    <div class="oo-overlay" role="dialog" aria-modal="true" :aria-label="'Editor: ' + (info ? info.name : '')">
-      <header class="oo-bar">
-        <div class="oo-title">
-          <b :title="info ? info.name : ''">{{ info ? info.name : 'Se deschide documentul…' }}</b>
-          <span v-if="info" class="small" :title="info.title">{{ info.title }}</span>
-        </div>
-        <span v-if="state" class="pill" :class="state.cls"><Icon :name="state.icon" />{{ state.label }}</span>
-        <span v-if="lost" class="oo-note warn small">Legătura s-a întrerupt prea mult timp; închideți și redeschideți fișierul ca să nu lucrați în paralel cu altcineva.</span>
-        <span v-else-if="state && state.note" class="oo-note small">{{ state.note }}</span>
-        <button v-if="canTake" type="button" class="btn sm primary" @click="open(false)"><Icon name="edit" />Deschide pentru editare</button>
-        <button type="button" class="btn sm" @click="close">Închide</button>
-      </header>
-      <div class="oo-body">
-        <div ref="host" class="oo-host"></div>
-        <div v-if="error" class="oo-msg"><div class="card oo-err"><b>Editorul nu s-a putut deschide</b><p class="muted">{{ error }}</p><button type="button" class="btn" @click="open(false)">Reîncearcă</button></div></div>
-        <div v-else-if="!ready" class="oo-msg"><span class="spinner"></span>Se încarcă editorul…</div>
-      </div>
-    </div>`,
-};
-
-// Versiunile anterioare ale unui fișier modificat în editor (fiecare salvare păstrează versiunea dinainte).
+// Versiunile anterioare ale unui fișier modificat în editorul din pagină (până la versiunea 2.0), păstrate pentru istoric.
 const FileVersions = {
   components: { Modal },
   props: { file: Object },
@@ -1351,19 +1221,35 @@ const FileVersions = {
           <a class="btn sm" :href="'/api/file-versions/' + v.id">Descarcă</a>
         </div>
       </div>
-      <p class="muted small hint">Pentru a reveni la o versiune veche, descărcați-o și încărcați-o din nou din „Modifică”.</p>
     </Modal>`,
 };
 
+// semnăturile unui document: câte s-au strâns din câte, din toate PDF-urile
+const signTotals = (d) => ({ done: d.signers.filter((s) => s.signed_at).length, all: d.signers.length });
+// ordinea în care se semnează efectiv un PDF: cine a semnat, cei prezenți (sau cu înlocuitor), apoi cei absenți
+function chainOrder(f) {
+  const skipped = (s) => s.absent && !s.absent.substitute_id;
+  return [...f.signers.filter((s) => s.signed_at), ...f.signers.filter((s) => !s.signed_at && !skipped(s)), ...f.signers.filter((s) => !s.signed_at && skipped(s))];
+}
+
 const DocCard = {
-  name: 'DocCard',
-  components: { FileLink, Modal, SignatureCheck, Icon, FileVersions, DocForm },
+  components: { FileLink, Modal, SignatureCheck, Icon, FileVersions },
   // selectable: modul de selecție multiplă (bifa din stânga); selected: bifat
-  // nested: card afișat în secțiunea „Documente legate” a altui card (fără propria listă de documente legate)
-  props: { doc: Object, startOpen: Boolean, selectable: Boolean, selected: Boolean, nested: Boolean },
+  props: { doc: Object, startOpen: Boolean, selectable: Boolean, selected: Boolean },
   emits: ['edit', 'select'],
   data() {
-    return { open: this.startOpen, busy: false, reminding: false, refusing: null, resuming: false, signing: '', certPick: null, verifying: null, versionsOf: null, peek: null, addingLinked: false, linking: null };
+    return {
+      open: this.startOpen,
+      busy: 0, // id-ul fișierului la care se lucrează acum (semnare, refuz, repunere)
+      reminding: false,
+      refusing: null,
+      signing: '',
+      certPick: null,
+      verifying: null,
+      versionsOf: null,
+      drafts: {}, // contribuția în lucru la informare, pentru fiecare fișier: { comment, file }
+      sending: 0,
+    };
   },
   computed: {
     store: () => store,
@@ -1378,145 +1264,93 @@ const DocCard = {
       return Math.max(0, this.validTags.length - DOC_TAGS_IN_ROW);
     },
     fileCount() {
-      return this.originals.length + this.signedLatest.length;
+      return this.doc.files.length + this.doc.files.filter((f) => f.signed).length;
     },
     fullDate() {
       const d = this.doc.doc_date;
       if (!d) return 'Fără dată (formular, model sau document de referință)';
       return Number(d.slice(8)) + ' ' + MONTHS[Number(d.slice(5, 7)) - 1] + ' ' + d.slice(0, 4);
     },
+    totals() {
+      return signTotals(this.doc);
+    },
+    // PDF-urile cu lanț de semnare și fișierele Word / Excel de la informare
+    signFiles() {
+      return this.doc.files.filter((f) => f.signers.length);
+    },
+    informFiles() {
+      return this.doc.informare ? this.doc.files.filter((f) => f.kind) : [];
+    },
+    myFiles() {
+      return this.doc.files.filter((f) => f.mySign === 'pending');
+    },
     // o singură stare pe rând, în ordinea importanței
     status() {
       const d = this.doc;
-      if (d.refusal) return { label: 'Semnare refuzată', cls: 'red solid', icon: 'pen', title: 'Refuzat de ' + d.refusal.name + ': ' + d.refusal.reason };
-      if (d.mySign === 'pending') return { label: 'De semnat de dvs.', cls: isOverdue(d) ? 'red solid' : 'amber solid', icon: 'pen', title: dueText(d) ? 'De semnat de dvs. · ' + dueText(d) : '' };
-      if (d.signers.length && d.signers.some((s) => !s.active && !s.signed_at)) return { label: 'Semnare blocată', cls: 'red' };
-      if (isOverdue(d)) return { label: 'Termen depășit', cls: 'red', icon: 'clock', title: 'Semnare ' + (d.signers.length - this.pending) + '/' + d.signers.length + ' · ' + dueText(d) };
-      if (d.reviewOpen) return { label: 'Avizare · ' + fmtDay(d.review_until).slice(0, 5), cls: '', icon: 'review', title: 'În avizare până la ' + fmtDay(d.review_until) + ' inclusiv' };
-      if (d.signers.length && this.pending) return { label: 'Semnare ' + (d.signers.length - this.pending) + '/' + d.signers.length, cls: 'amber', icon: isDueSoon(d) ? 'clock' : '', title: dueText(d) ? 'Semnare în curs · ' + dueText(d) : '' };
-      if (d.signers.length) return { label: 'Semnat', cls: 'green', icon: 'pen' };
+      const t = this.totals;
+      if (d.refused && d.canEdit) return { label: 'Semnare refuzată', cls: 'red solid', icon: 'pen', title: plural(d.refused, 'fișier refuzat', 'fișiere refuzate') + ': repuneți-le în circulație' };
+      if (d.mySign === 'pending') {
+        const n = this.myFiles.length;
+        return { label: n > 1 ? n + ' PDF de semnat' : 'De semnat de dvs.', cls: isOverdue(d) ? 'red solid' : 'amber solid', icon: 'pen', title: 'De semnat: ' + this.myFiles.map((f) => f.name).join(', ') + (dueText(d) ? ' · ' + dueText(d) : '') };
+      }
+      if (d.refused) return { label: 'Refuzat', cls: 'red', icon: 'pen', title: plural(d.refused, 'fișier cu semnarea refuzată', 'fișiere cu semnarea refuzată') };
+      if (d.signers.some((s) => !s.active && !s.signed_at)) return { label: 'Semnare blocată', cls: 'red' };
+      if (isOverdue(d)) return { label: 'Termen depășit', cls: 'red', icon: 'clock', title: 'Semnare ' + t.done + '/' + t.all + ' · ' + dueText(d) };
+      if (t.all && t.done < t.all) return { label: 'Semnare ' + t.done + '/' + t.all, cls: 'amber', icon: isDueSoon(d) ? 'clock' : '', title: this.signFiles.map((f) => f.name + ': ' + this.fileProgress(f)).join(' · ') + (dueText(d) ? ' · ' + dueText(d) : '') };
+      if (d.informOpen) return { label: 'Spre informare' + (d.review_until ? ' · ' + fmtDay(d.review_until).slice(0, 5) : ''), cls: '', icon: 'review', title: d.review_until ? 'Spre informare până la ' + fmtDay(d.review_until) + ' inclusiv' : 'Spre informare' };
+      if (t.all) return { label: 'Semnat', cls: 'green', icon: 'pen' };
       if (d.visibility === 'restricted') return { label: 'Acces limitat', cls: 'gray', icon: 'lock' };
       return null;
-    },
-    // semnez ca înlocuitor al persoanei aflate la rând
-    behalf() {
-      const d = this.doc;
-      return d.mySign === 'pending' && d.signTurn !== store.me.id ? d.signers.find((s) => s.id === d.signTurn) || null : null;
     },
     overdue() {
       return isOverdue(this.doc);
     },
-    pending() {
-      return this.doc.signers.filter((s) => !s.signed_at).length;
-    },
-    // ordinea în care se semnează efectiv: cine a semnat, cei prezenți (sau cu înlocuitor), apoi cei absenți
-    chain() {
-      const sig = this.doc.signers;
-      const skipped = (s) => s.absent && !s.absent.substitute_id;
-      return [...sig.filter((s) => s.signed_at), ...sig.filter((s) => !s.signed_at && !skipped(s)), ...sig.filter((s) => !s.signed_at && skipped(s))];
-    },
-    originals() {
-      return this.doc.files.filter((f) => !f.signed_by_name);
-    },
-    // Ultima versiune semnată (se păstrează doar aceasta; documentele mai vechi pot avea și versiuni intermediare).
-    signedLatest() {
-      const signed = this.doc.files.filter((f) => f.signed_by_name);
-      if (!signed.length) return [];
-      const last = signed[signed.length - 1];
-      return signed.filter((f) => f.signed_by === last.signed_by && f.created_at === last.created_at);
-    },
     signedPdfs() {
-      return this.signedLatest.filter((f) => isPdfName(f.name));
-    },
-    // Versiunea care trebuie semnată acum: ultima versiune semnată sau, dacă nu a semnat nimeni, originalele.
-    latest() {
-      return this.signedLatest.length ? this.signedLatest : this.originals;
-    },
-    // MoldSign semnează doar PDF-uri; pentru alte formate rămâne încărcarea manuală
-    canToken() {
-      return this.latest.length > 0 && this.latest.every((f) => isPdfName(f.name));
+      return this.doc.files.filter((f) => f.signed && isPdfName(f.signed.name)).map((f) => f.signed);
     },
     hasSignatures() {
       return this.doc.signers.some((s) => s.signed_at);
     },
-    // celelalte documente din pachet (doar cele pe care utilizatorul le vede)
-    bundle() {
-      const b = this.doc.bundle_id;
-      return b ? store.docs.filter((x) => x.bundle_id === b && x.id !== this.doc.id) : [];
-    },
-    bundleZip() {
-      return '/api/documents/zip?ids=' + [this.doc.id, ...this.bundle.map((x) => x.id)].join(',');
-    },
-    // documentele de care se poate lega: cele pe care le poate modifica, din afara pachetului
-    linkCandidates() {
-      if (!this.linking) return [];
-      const q = this.linking.q.trim().toLowerCase();
-      const b = this.doc.bundle_id;
-      return store.docs
-        .filter((x) => x.canEdit && x.id !== this.doc.id && (!b || x.bundle_id !== b))
-        .filter((x) => !q || x.title.toLowerCase().includes(q) || (x.number || '').toLowerCase().includes(q))
-        .slice(0, 30);
-    },
   },
   methods: {
     fmtDay,
+    fmtSize,
     dueText,
     toggleFav,
-    toast,
-    // starea pe scurt a unui document legat
-    miniStatus(x) {
-      if (x.refusal) return { label: 'Semnare refuzată', cls: 'red' };
-      if (x.mySign === 'pending') return { label: 'De semnat de dvs.', cls: 'amber solid' };
-      if (!x.signers.length) return null;
-      const left = x.signers.filter((s) => !s.signed_at).length;
-      return left ? { label: 'Semnare ' + (x.signers.length - left) + '/' + x.signers.length, cls: 'amber' } : { label: 'Semnat', cls: 'green' };
-    },
-    miniSigners(x) {
-      return x.signers.map((s) => s.name).join(', ');
-    },
-    async linkTo(other) {
-      const id = this.doc.id;
-      this.linking = null;
-      await run(async () => {
-        await api('/api/documents/' + id + '/link', { method: 'POST', body: { other: other.id } });
-        await loadDocs();
-      }, 'Documentele au fost legate.');
-    },
-    async unlink() {
-      const ok = await ask({
-        title: 'Scoateți documentul din pachet?',
-        message: '„' + this.doc.title + '” nu va mai apărea împreună cu documentele legate. Documentele, fișierele și semnăturile rămân neschimbate.',
-        okLabel: 'Scoate din pachet',
-      });
-      if (!ok) return;
-      await run(async () => {
-        await api('/api/documents/' + this.doc.id + '/link', { method: 'DELETE' });
-        await loadDocs();
-      }, 'Documentul a fost scos din pachet.');
-    },
-    // butonul din dreptul fișierului: serverul decide oricum dreptul real la deschidere
-    inEditor(f) {
-      return !!store.me.office && OFFICE_VIEW.includes(extName(f.name));
-    },
-    canModify(f) {
-      const d = this.doc;
-      return this.inEditor(f) && OFFICE_EDIT.includes(extName(f.name)) && !f.signed_by_name && !this.hasSignatures && (d.canEdit || d.reviewOpen);
-    },
-    openEditor(f) {
-      store.editor = { fileId: f.id };
-    },
     chipStyle,
     docDay,
     docMon,
     visLabel,
     fmtDateTime,
-    signerTitle(s) {
+    plural,
+    chainOrder,
+    isPdfName,
+    extName,
+    initials,
+    avatarStyle,
+    certLabel,
+    certIssuer: (c) => dnField(c.issuerDN, 'CN'),
+    fileProgress(f) {
+      if (f.refusal) return 'refuzat';
+      const done = f.signers.filter((s) => s.signed_at).length;
+      return done === f.signers.length ? 'semnat' : done + ' din ' + f.signers.length;
+    },
+    // semnez ca înlocuitor al persoanei aflate la rând la acest fișier
+    behalf(f) {
+      return f.mySign === 'pending' && f.signTurn !== store.me.id ? f.signers.find((s) => s.id === f.signTurn) || null : null;
+    },
+    // versiunea pe care o semnează persoana aflată la rând: ultima semnată sau originalul
+    latest(f) {
+      return f.signed || f;
+    },
+    signerTitle(s, f) {
       if (s.signed_at) return (s.signed_by_name ? 'Semnat de ' + s.signed_by_name + ' (înlocuitor), ' : 'A semnat la ') + fmtDateTime(s.signed_at);
+      if (f.refusal) return 'Semnarea fișierului este refuzată';
       if (!s.active) return 'Cont dezactivat: lanțul de semnare este blocat';
       const a = s.absent;
-      if (a && a.substitute_id) return (s.id === this.doc.signTurn ? 'La rând · semnează ' : 'Absent · înlocuit de ') + a.substitute_name;
+      if (a && a.substitute_id) return (s.id === f.signTurn ? 'La rând · semnează ' : 'Absent · înlocuit de ') + a.substitute_name;
       const away = a ? 'Absent până la ' + fmtDay(a.to_date) : '';
-      if (s.id === this.doc.signTurn) return away ? away + ' · este la rând' : 'Este la rând';
+      if (s.id === f.signTurn) return away ? away + ' · este la rând' : 'Este la rând';
       return away || 'Așteaptă';
     },
     signerHint(s) {
@@ -1534,63 +1368,59 @@ const DocCard = {
         await loadDocs();
       });
     },
-    async uploadSigned(e) {
-      const files = [...e.target.files];
+    // ---------- semnarea unui PDF ----------
+    async uploadSigned(f, e) {
+      const file = e.target.files[0];
       e.target.value = '';
-      if (!files.length) return;
-      const names = files.map((f) => f.name).join(', ');
-      const big = files.find((f) => f.size > 50 * 1024 * 1024);
-      if (big) return toast('„' + big.name + '” depășește limita de 50 MB.', true);
-      if (files.length > 10) return toast('Cel mult 10 fișiere la o încărcare.', true);
+      if (!file) return;
+      if (file.size > 50 * 1024 * 1024) return toast('„' + file.name + '” depășește limita de 50 MB.', true);
+      if (!isPdfName(file.name)) return toast('Versiunea semnată a unui PDF trebuie să fie tot un fișier PDF.', true);
+      const b = this.behalf(f);
       const ok = await ask({
         title: 'Încărcați versiunea semnată?',
-        message: '„' + names + '” va fi înregistrat ca versiune semnată de dvs.' + (this.behalf ? ', în locul lui ' + this.behalf.name : '') + '. După încărcare, documentul trece la următorul semnatar.',
+        message: '„' + file.name + '” va fi înregistrat ca versiunea semnată de dvs. a fișierului „' + f.name + '”' + (b ? ', în locul lui ' + b.name : '') + '. După încărcare, fișierul trece la următorul semnatar.',
         okLabel: 'Încarcă',
       });
       if (!ok) return;
-      this.busy = true;
+      this.busy = f.id;
       try {
-        await this.sendSigned(files);
-        toast(this.lastNote || 'Versiunea semnată a fost încărcată.', !!this.lastNote);
+        const note = await this.sendSigned(f, file);
+        toast(note || 'Versiunea semnată a fost încărcată.', !!note);
       } catch (err) {
         toast(err.message, true);
       }
-      this.busy = false;
+      this.busy = 0;
     },
-    async sendSigned(files, data) {
+    async sendSigned(f, file, data) {
       const fd = new FormData();
       if (data) fd.append('data', JSON.stringify(data));
-      for (const f of files) fd.append('files', f);
-      const r = await api('/api/documents/' + this.doc.id + '/sign', { method: 'POST', form: fd });
-      this.lastNote = mailNote(r.mail);
+      fd.append('files', file);
+      const r = await api('/api/files/' + f.id + '/sign', { method: 'POST', form: fd });
       await loadDocs();
+      return mailNote(r.mail);
     },
-    // Semnarea cu tokenul: alegerea certificatului, semnarea fiecărui PDF în MoldSign, apoi încărcarea.
-    async signWithToken() {
-      this.busy = true;
+    // Semnarea cu tokenul: alegerea certificatului, semnarea PDF-ului în MoldSign, apoi încărcarea.
+    async signWithToken(f) {
+      this.busy = f.id;
       this.signing = 'Se contactează MoldSign…';
       try {
         await ensureSignToken();
         const certs = await moldsignCertificates();
         if (!certs.length) throw new Error('MoldSign nu găsește niciun certificat de semnare. Conectați tokenul și reîncercați.');
-        const names = this.latest.map((f) => f.name).join(', ');
-        const cert = await new Promise((resolve) => (this.certPick = { certs, chosen: 0, names, resolve }));
+        const cert = await new Promise((resolve) => (this.certPick = { certs, chosen: 0, names: f.name, resolve }));
         if (!cert) return;
-        const signed = [];
-        for (const f of this.latest) {
-          this.signing = 'Introduceți PIN-ul în fereastra MoldSign…';
-          const res = await fetch('/api/files/' + f.id + '?download=1', { credentials: 'same-origin' });
-          if (!res.ok) throw new Error('„' + f.name + '” nu a putut fi descărcat.');
-          const bytes = await moldsignPdf(await res.blob(), cert);
-          signed.push(new File([bytes], f.name, { type: 'application/pdf' }));
-        }
+        this.signing = 'Introduceți PIN-ul în fereastra MoldSign…';
+        const src = this.latest(f);
+        const res = await fetch('/api/files/' + src.id + '?download=1', { credentials: 'same-origin' });
+        if (!res.ok) throw new Error('„' + f.name + '” nu a putut fi descărcat.');
+        const bytes = await moldsignPdf(await res.blob(), cert);
         this.signing = 'Se încarcă versiunea semnată…';
-        await this.sendSigned(signed, { method: 'moldsign' });
-        toast(this.lastNote || 'Documentul a fost semnat cu MoldSign.', !!this.lastNote);
+        const note = await this.sendSigned(f, new File([bytes], f.name, { type: 'application/pdf' }), { method: 'moldsign' });
+        toast(note || '„' + f.name + '” a fost semnat cu MoldSign.', !!note);
       } catch (err) {
         toast(err.message, true);
       } finally {
-        this.busy = false;
+        this.busy = 0;
         this.signing = '';
         this.certPick = null;
       }
@@ -1600,56 +1430,55 @@ const DocCard = {
       this.certPick = null;
       if (p) p.resolve(ok ? p.certs[p.chosen] : null);
     },
-    certLabel,
-    certIssuer: (c) => dnField(c.issuerDN, 'CN'),
-    isPdfName,
-    // Refuzul semnării: motivul este obligatoriu, iar refuzul trebuie confirmat explicit (bifă + buton),
-    // pentru că anulează toate semnăturile de până acum.
+    // Refuzul semnării unui PDF: motivul este obligatoriu, iar refuzul trebuie confirmat explicit (bifă + buton),
+    // pentru că anulează semnăturile de până acum ale acelui fișier.
     async refuse() {
       const r = this.refusing;
       if (!r.reason.trim() || r.reason.trim().length < 5) return toast('Explicați motivul refuzului.', true);
       if (!r.sure) return toast('Bifați confirmarea refuzului.', true);
       r.busy = true;
       try {
-        const res = await api('/api/documents/' + this.doc.id + '/refuse', { method: 'POST', body: { reason: r.reason.trim(), confirm: true } });
+        const res = await api('/api/files/' + r.file.id + '/refuse', { method: 'POST', body: { reason: r.reason.trim(), confirm: true } });
         this.refusing = null;
         await loadDocs();
-        const note = mailNote(res.mail);
-        toast(note ? 'Refuzul a fost înregistrat. ' + note : 'Refuzul a fost înregistrat, iar autorul a fost anunțat.', !!note);
+        // e-mailul merge la autor (nu la semnatari), deci mesajul despre e-mail este al lui
+        const m = res.mail;
+        const note = !m ? '' : m.disabled ? 'Autorul îl vede în Notificări (e-mailul nu este configurat).' : m.sent.length ? '' : 'E-mailul către autor nu a putut fi trimis; îl vede în Notificări.';
+        toast('Refuzul a fost înregistrat' + (note ? '. ' + note : ', iar autorul a fost anunțat.'), !!(m && !m.disabled && !m.sent.length));
       } catch (e) {
         r.busy = false;
         toast(e.message, true);
       }
     },
-    // Autorul repune documentul în circulație: cu un fișier nou (înlocuiește originalele) sau fără modificări.
-    async resume(e) {
-      const files = e ? [...e.target.files] : [];
+    // Autorul repune în circulație un PDF refuzat: cu o versiune nouă (înlocuiește originalul) sau fără modificări.
+    async resume(f, e) {
+      const file = e ? e.target.files[0] : null;
       if (e) e.target.value = '';
-      if (e && !files.length) return;
-      if (files.length > 10) return toast('Cel mult 10 fișiere la o încărcare.', true);
+      if (e && !file) return;
+      if (file && !isPdfName(file.name)) return toast('Noua versiune trebuie să fie un fișier PDF.', true);
       const ok = await ask({
-        title: files.length ? 'Încărcați versiunea nouă?' : 'Repuneți documentul în circulație?',
-        message: files.length
-          ? '„' + files.map((f) => f.name).join(', ') + '” va înlocui fișierele actuale ale documentului. Documentul redevine vizibil, iar semnarea reîncepe de la primul semnatar.'
-          : 'Documentul redevine vizibil fără modificări, iar semnarea reîncepe de la primul semnatar, care primește o notificare.',
-        okLabel: files.length ? 'Încarcă și repune în circulație' : 'Repune în circulație',
+        title: file ? 'Încărcați versiunea nouă?' : 'Repuneți fișierul în circulație?',
+        message: file
+          ? '„' + file.name + '” înlocuiește „' + f.name + '”, iar semnarea lui reîncepe de la primul semnatar.'
+          : '„' + f.name + '” rămâne neschimbat, iar semnarea lui reîncepe de la primul semnatar, care primește o notificare.',
+        okLabel: file ? 'Încarcă și repune în circulație' : 'Repune în circulație',
       });
       if (!ok) return;
-      this.resuming = true;
+      this.busy = f.id;
       try {
         let form;
-        if (files.length) {
+        if (file) {
           form = new FormData();
-          for (const f of files) form.append('files', f);
+          form.append('files', file);
         }
-        const r = await api('/api/documents/' + this.doc.id + '/resume', form ? { method: 'POST', form } : { method: 'POST', body: {} });
+        const r = await api('/api/files/' + f.id + '/resume', form ? { method: 'POST', form } : { method: 'POST', body: {} });
         await loadDocs();
         const note = mailNote(r.mail);
-        toast(note || 'Documentul a fost repus în circulație.', !!note);
+        toast(note || 'Fișierul a fost repus în circulație.', !!note);
       } catch (err) {
         toast(err.message, true);
       }
-      this.resuming = false;
+      this.busy = 0;
     },
     async remind() {
       this.reminding = true;
@@ -1661,6 +1490,52 @@ const DocCard = {
         toast(e.message, true);
       }
       this.reminding = false;
+    },
+    // ---------- informarea ----------
+    draft(f) {
+      if (!this.drafts[f.id]) this.drafts[f.id] = { comment: '', file: null };
+      return this.drafts[f.id];
+    },
+    pickVersion(f, e) {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      if (informKind(file.name) !== f.kind) return toast(f.kind === 'word' ? 'Versiunea trebuie să fie tot un document Word (.docx, .doc, .odt, .rtf).' : 'Versiunea trebuie să fie tot un tabel Excel (.xlsx, .xls, .ods, .csv).', true);
+      if (file.size > 50 * 1024 * 1024) return toast('„' + file.name + '” depășește limita de 50 MB.', true);
+      this.draft(f).file = file;
+    },
+    async contribute(f) {
+      const d = this.draft(f);
+      if (!d.file && !d.comment.trim()) return toast('Alegeți versiunea dvs. sau scrieți un comentariu.', true);
+      const fd = new FormData();
+      fd.append('data', JSON.stringify({ comment: d.comment.trim() }));
+      if (d.file) fd.append('files', d.file);
+      this.sending = f.id;
+      try {
+        await api('/api/files/' + f.id + '/contributions', { method: 'POST', form: fd });
+        this.drafts[f.id] = { comment: '', file: null };
+        await loadDocs();
+        toast(d.file ? 'Versiunea dvs. a fost încărcată.' : 'Comentariul a fost adăugat.');
+      } catch (e) {
+        toast(e.message, true);
+      }
+      this.sending = 0;
+    },
+    canRemove(c) {
+      return this.doc.canEdit || (c.user_id === store.me.id && this.doc.informOpen);
+    },
+    async removeContribution(c) {
+      const ok = await ask({
+        title: 'Ștergeți contribuția?',
+        message: (c.name ? 'Versiunea „' + c.name + '”' : 'Comentariul') + (c.user_id === store.me.id ? '' : ' de la ' + c.user_name) + ' va fi șters definitiv.',
+        okLabel: 'Șterge',
+        danger: true,
+      });
+      if (!ok) return;
+      await run(async () => {
+        await api('/api/contributions/' + c.id, { method: 'DELETE' });
+        await loadDocs();
+      }, 'Contribuția a fost ștearsă.');
     },
     async remove() {
       const ok = await ask({
@@ -1687,14 +1562,13 @@ const DocCard = {
           <span class="d-sub">
             <span v-if="doc.number" class="d-nr">nr. {{ doc.number }}</span>
             <span v-if="!doc.doc_date" class="d-kind">formular / model</span>
-            <span v-if="bundle.length && !nested" class="d-pack" :title="'Pachet: legat de ' + bundle.length + (bundle.length === 1 ? ' document' : ' documente')"><Icon name="link" />pachet · {{ bundle.length + 1 }}</span>
-            <span v-if="doc.sign_until && doc.signers.some((s) => !s.signed_at)" class="d-due" :class="{ late: overdue }"><Icon name="clock" />{{ dueText(doc) }}</span>
+            <span v-if="doc.sign_until && totals.done < totals.all" class="d-due" :class="{ late: overdue }"><Icon name="clock" />{{ dueText(doc) }}</span>
             <template v-for="id in shownTags" :key="id"><span class="chip" :style="chipStyle(tags.get(id).color)">{{ tags.get(id).name }}</span></template>
             <span v-if="hiddenTags" class="chip more">+{{ hiddenTags }}</span>
           </span>
         </span>
         <span class="d-status"><span v-if="status" class="pill" :class="status.cls" :title="status.title || status.label"><Icon v-if="status.icon" :name="status.icon" />{{ status.label }}</span></span>
-        <span class="d-files" :title="fileCount ? fileCount + (fileCount === 1 ? ' fișier' : ' fișiere') : 'Fără fișiere'"><Icon name="clip" /><b>{{ fileCount }}</b></span>
+        <span class="d-files" :title="fileCount ? plural(fileCount, 'fișier', 'fișiere') : 'Fără fișiere'"><Icon name="clip" /><b>{{ fileCount }}</b></span>
         <span class="d-chev"><Icon name="chevron" /></span>
       </button>
 
@@ -1702,24 +1576,15 @@ const DocCard = {
         <div class="dgrid">
           <section class="dsec">
             <h4><Icon name="file" />Fișiere</h4>
-            <div v-if="originals.length" class="dfiles">
-              <div v-for="f in originals" :key="f.id" class="dfile">
+            <div v-if="doc.files.length" class="dfiles">
+              <div v-for="f in doc.files" :key="f.id" class="dfile">
                 <FileLink :file="f" @open="opened" />
-                <button v-if="inEditor(f)" type="button" class="btn sm" :class="{ primary: canModify(f) && !doc.canEdit }" @click="openEditor(f)">
-                  <template v-if="canModify(f)"><Icon :name="doc.canEdit ? 'edit' : 'review'" />{{ doc.canEdit ? 'Editează' : 'Avizează' }}</template>
-                  <template v-else><Icon name="eye" />Deschide</template>
-                </button>
+                <span v-if="f.signers.length" class="pill sm" :class="f.refusal ? 'red' : fileProgress(f) === 'semnat' ? 'green' : 'amber'" :title="'Semnare: ' + fileProgress(f)"><Icon name="pen" />{{ fileProgress(f) }}</span>
+                <span v-else-if="doc.informare && f.kind" class="pill sm" title="Spre informare"><Icon name="review" />informare</span>
                 <button v-if="f.version > 1" type="button" class="icon-btn" title="Versiuni anterioare" aria-label="Versiuni anterioare" @click="versionsOf = f"><Icon name="history" /></button>
-                <span v-if="f.version > 1" class="dfile-meta">v{{ f.version }} · modificat de {{ f.edited_by_name || '—' }}<template v-if="f.edited_at">, {{ fmtDateTime(f.edited_at) }}</template></span>
               </div>
             </div>
             <p v-else class="muted small">Nu sunt fișiere atașate.</p>
-            <p v-if="doc.reviewOpen && !doc.canEdit && store.me.office && !hasSignatures" class="review-note small"><Icon name="review" />În avizare până la {{ fmtDay(doc.review_until) }}. Apăsați „Avizează”: modificările dvs. apar ca propuneri pentru autor.</p>
-            <template v-if="signedLatest.length">
-              <h4 class="mt14"><Icon name="pen" />Versiunea semnată</h4>
-              <div class="dfiles"><FileLink v-for="f in signedLatest" :key="f.id" :file="f" @open="opened" /></div>
-              <p class="muted small mt4">Încărcată de {{ signedLatest[0].signed_by_name }}<template v-if="signedLatest[0].created_at">, {{ fmtDateTime(signedLatest[0].created_at) }}</template></p>
-            </template>
           </section>
           <section class="dsec">
             <h4><Icon name="tag" />Detalii</h4>
@@ -1729,7 +1594,7 @@ const DocCard = {
               <dt>Adăugat de</dt><dd>{{ doc.author || '—' }}</dd>
               <dt>Acces</dt><dd>{{ visLabel(doc) }}</dd>
               <template v-if="doc.sign_until"><dt>Termen</dt><dd :class="{ 'warn-text': overdue }">{{ fmtDay(doc.sign_until) }}<template v-if="overdue"> · depășit</template></dd></template>
-              <template v-if="doc.review_until"><dt>Avizare</dt><dd>{{ doc.reviewOpen ? 'deschisă până la ' + fmtDay(doc.review_until) + ' inclusiv' : 'încheiată (termen ' + fmtDay(doc.review_until) + ')' }}</dd></template>
+              <template v-if="doc.informare"><dt>Informare</dt><dd>{{ doc.informOpen ? (doc.review_until ? 'deschisă până la ' + fmtDay(doc.review_until) + ' inclusiv' : 'deschisă') : 'încheiată (termen ' + fmtDay(doc.review_until) + ')' }}</dd></template>
               <dt>Etichete</dt>
               <dd>
                 <span v-if="!validTags.length" class="muted">—</span>
@@ -1740,72 +1605,92 @@ const DocCard = {
           </section>
         </div>
 
-        <section v-if="bundle.length && !nested" class="dsec dbundle">
-          <h4><Icon name="link" />Documente legate <span class="pill">{{ bundle.length }}</span>
-            <a class="btn link sm push" :href="bundleZip" download><Icon name="download" />Descarcă pachetul</a>
+        <!-- semnarea: câte un bloc pentru fiecare PDF, cu lanțul lui -->
+        <section v-if="signFiles.length" class="dsec dsign" :class="{ done: totals.done === totals.all && !doc.refused }">
+          <h4><Icon name="pen" />Semnare <span class="pill" :class="doc.refused ? 'red' : totals.done < totals.all ? 'amber' : 'green'">{{ totals.done }} din {{ totals.all }}</span></h4>
+          <div v-for="f in signFiles" :key="f.id" class="fsign" :class="{ mine: f.mySign === 'pending', refused: f.refusal, done: fileProgress(f) === 'semnat' }">
+            <div v-if="signFiles.length > 1 || f.signed" class="fsign-head">
+              <span class="ext pdf">{{ isPdfName(f.name) ? 'pdf' : extName(f.name) }}</span><b class="fname" :title="f.name">{{ f.name }}</b>
+              <span class="pill sm" :class="f.refusal ? 'red' : fileProgress(f) === 'semnat' ? 'green' : 'amber'">{{ fileProgress(f) }}</span>
+            </div>
+            <ol class="stepper">
+              <li v-for="(s, i) in chainOrder(f)" :key="s.id" :class="{ ok: s.signed_at, turn: s.id === f.signTurn, blocked: !s.active && !s.signed_at, away: s.absent && !s.signed_at }">
+                <span class="st-dot">{{ s.signed_at ? '✓' : i + 1 }}</span>
+                <span class="st-txt" :title="signerHint(s) || signerTitle(s, f)"><b>{{ s.name }}</b><span class="small">{{ signerTitle(s, f) }}</span></span>
+              </li>
+            </ol>
+            <div v-if="f.signed" class="fsign-signed small">
+              <Icon name="check" /><span>Versiunea semnată:</span><FileLink :file="f.signed" @open="opened" />
+              <span class="muted">încărcată de {{ f.signed.signed_by_name }}<template v-if="f.signed.created_at">, {{ fmtDateTime(f.signed.created_at) }}</template></span>
+              <button v-if="isPdfName(f.signed.name)" type="button" class="btn link sm" @click="verifying = [f.signed]">Verifică semnăturile</button>
+            </div>
+            <div v-if="f.refusal" class="frefused" role="status">
+              <p class="mt4"><b>{{ f.refusal.name || '—' }}</b> a refuzat să semneze, {{ fmtDateTime(f.refusal.at) }}. Semnăturile acestui fișier au fost anulate.</p>
+              <blockquote class="refuse-reason">{{ f.refusal.reason }}</blockquote>
+              <template v-if="doc.canEdit">
+                <p class="muted small">Încărcați o versiune nouă a PDF-ului sau repuneți-l în circulație așa cum este. Semnarea lui reîncepe de la primul semnatar; celelalte fișiere nu sunt afectate.</p>
+                <div class="myturn-act">
+                  <input :ref="'nv' + f.id" type="file" accept=".pdf,application/pdf" hidden @change="resume(f, $event)" />
+                  <button type="button" class="btn primary" :disabled="busy === f.id" @click="$refs['nv' + f.id][0].click()"><Icon name="upload" />Încarcă o versiune nouă</button>
+                  <button type="button" class="btn" :disabled="busy === f.id" @click="resume(f)">{{ busy === f.id ? 'Se salvează…' : 'Repune în circulație fără modificări' }}</button>
+                </div>
+              </template>
+              <p v-else class="muted small">Semnarea acestui fișier stă până când autorul încarcă o versiune nouă sau îl repune în circulație.</p>
+            </div>
+            <div v-if="f.mySign === 'pending'" class="myturn">
+              <div class="myturn-txt">
+                <b v-if="behalf(f)">Semnați „{{ f.name }}” în locul lui {{ behalf(f).name }}<template v-if="behalf(f).absent">, absent până la {{ fmtDay(behalf(f).absent.to_date) }}</template>.</b>
+                <b v-else>Este rândul dvs. să semnați „{{ f.name }}”.</b>
+                <span v-if="doc.sign_until" class="small" :class="overdue ? 'warn-text' : 'muted'"><Icon name="clock" class="inline-ico" />{{ dueText(doc) }}</span>
+                <span class="muted small">Semnați cu tokenul prin MoldSign sau descărcați <a :href="'/api/files/' + latest(f).id + '?download=1'">versiunea curentă</a>, semnați-o în altă aplicație și încărcați PDF-ul semnat.</span>
+              </div>
+              <div class="myturn-act">
+                <input :ref="'sg' + f.id" type="file" accept=".pdf,application/pdf" hidden @change="uploadSigned(f, $event)" />
+                <button type="button" class="btn primary" :disabled="!!busy" @click="signWithToken(f)"><Icon name="pen" />{{ busy === f.id && signing ? signing : 'Semnează cu MoldSign' }}</button>
+                <button type="button" class="btn" :disabled="!!busy" @click="$refs['sg' + f.id][0].click()"><Icon name="upload" />{{ busy === f.id && !signing ? 'Se încarcă…' : 'Încarcă PDF-ul semnat' }}</button>
+                <button type="button" class="btn danger" :disabled="!!busy" @click="refusing = { file: f, reason: '', sure: false, busy: false }">Refuz să semnez</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- spre informare: versiunile și comentariile fiecărui fișier Word / Excel -->
+        <section v-if="informFiles.length" class="dsec dinform">
+          <h4><Icon name="review" />Spre informare
+            <span class="pill" :class="doc.informOpen ? '' : 'gray'">{{ doc.informOpen ? (doc.review_until ? 'până la ' + fmtDay(doc.review_until) : 'deschisă') : 'încheiată' }}</span>
           </h4>
-          <ul class="bundle-list">
-            <li v-for="x in bundle" :key="x.id" :class="{ open: peek === x.id }">
-              <button type="button" class="bundle-row" :aria-expanded="peek === x.id ? 'true' : 'false'" @click="peek = peek === x.id ? null : x.id">
-                <Icon name="file" />
-                <span class="bundle-txt"><b>{{ x.title }}</b><span v-if="x.signers.length" class="muted small">Semnează: {{ miniSigners(x) }}</span></span>
-                <span v-if="miniStatus(x)" class="pill" :class="miniStatus(x).cls">{{ miniStatus(x).label }}</span>
-                <span class="d-chev"><Icon name="chevron" /></span>
-              </button>
-              <DocCard v-if="peek === x.id" :doc="x" start-open nested @edit="$emit('edit', $event)" />
-            </li>
-          </ul>
-        </section>
-
-        <section v-if="doc.refusal" class="dsec drefused" role="status">
-          <h4><Icon name="pen" />Semnare refuzată</h4>
-          <p class="mt4"><b>{{ doc.refusal.name || '—' }}</b> a refuzat să semneze, {{ fmtDateTime(doc.refusal.at) }}. Semnăturile existente au fost anulate.</p>
-          <blockquote class="refuse-reason">{{ doc.refusal.reason }}</blockquote>
-          <template v-if="doc.canEdit">
-            <p class="muted small">Documentul este retras: îl vedeți doar dvs. și persoana care a refuzat. Încărcați o versiune nouă (puteți și modifica fișierul în editor sau prin „Modifică”) sau repuneți-l în circulație așa cum este. Semnarea reîncepe de la primul semnatar.</p>
-            <div class="myturn-act">
-              <input ref="newVersion" type="file" multiple hidden @change="resume" />
-              <button type="button" class="btn primary" :disabled="resuming" @click="$refs.newVersion.click()"><Icon name="upload" />Încarcă o versiune nouă</button>
-              <button type="button" class="btn" :disabled="resuming" @click="resume()">{{ resuming ? 'Se salvează…' : 'Repune în circulație fără modificări' }}</button>
-            </div>
-          </template>
-          <p v-else class="muted small">Documentul este retras până când autorul încarcă o versiune nouă sau îl repune în circulație.</p>
-        </section>
-
-        <section v-if="doc.signers.length" class="dsec dsign" :class="{ done: !pending }">
-          <h4><Icon name="pen" />Semnare <span class="pill" :class="pending ? 'amber' : 'green'">{{ doc.signers.length - pending }} din {{ doc.signers.length }}</span></h4>
-          <ol class="stepper">
-            <li v-for="(s, i) in chain" :key="s.id" :class="{ ok: s.signed_at, turn: s.id === doc.signTurn, blocked: !s.active && !s.signed_at, away: s.absent && !s.signed_at }">
-              <span class="st-dot">{{ s.signed_at ? '✓' : i + 1 }}</span>
-              <span class="st-txt" :title="signerHint(s) || signerTitle(s)"><b>{{ s.name }}</b><span class="small">{{ signerTitle(s) }}</span></span>
-            </li>
-          </ol>
-          <div v-if="doc.mySign === 'pending'" class="myturn">
-            <div class="myturn-txt">
-              <b v-if="behalf">Semnați în locul lui {{ behalf.name }}<template v-if="behalf.absent">, absent până la {{ fmtDay(behalf.absent.to_date) }}</template>.</b>
-              <b v-else>Este rândul dvs. să semnați.</b>
-              <span v-if="doc.sign_until" class="small" :class="overdue ? 'warn-text' : 'muted'"><Icon name="clock" class="inline-ico" />{{ dueText(doc) }}</span>
-              <span class="muted small">{{ canToken ? 'Semnați cu tokenul prin MoldSign sau încărcați fișierul semnat în altă aplicație.' : 'Descărcați versiunea curentă, semnați-o digital, apoi încărcați fișierul semnat.' }}</span>
-            </div>
-            <div class="myturn-act">
-              <input ref="signed" type="file" multiple hidden @change="uploadSigned" />
-              <button type="button" class="btn" :class="{ primary: !canToken }" :disabled="busy" @click="$refs.signed.click()"><Icon name="upload" />{{ busy && !signing ? 'Se încarcă…' : 'Încarcă fișierul semnat' }}</button>
-              <button v-if="canToken" type="button" class="btn primary" :disabled="busy" @click="signWithToken"><Icon name="pen" />{{ signing || 'Semnează cu MoldSign' }}</button>
-              <button type="button" class="btn danger" :disabled="busy" @click="refusing = { reason: '', sure: false, busy: false }">Refuz să semnez</button>
-            </div>
+          <div v-for="f in informFiles" :key="f.id" class="finform">
+            <div class="finform-head"><FileLink :file="f" @open="opened" /><span class="muted small">{{ plural(f.contributions.length, 'contribuție', 'contribuții') }}</span></div>
+            <ul v-if="f.contributions.length" class="contribs">
+              <li v-for="c in f.contributions" :key="c.id">
+                <span class="avatar sm" :style="avatarStyle(c.user_name)">{{ initials(c.user_name) }}</span>
+                <div class="contrib-body">
+                  <div class="contrib-meta"><b>{{ c.user_name }}</b><span class="muted small">{{ fmtDateTime(c.created_at) }}</span></div>
+                  <p v-if="c.comment" class="contrib-text">{{ c.comment }}</p>
+                  <a v-if="c.name" class="file sm" :href="'/api/contributions/' + c.id"><span class="ext" :class="f.kind === 'word' ? 'doc' : 'xls'">{{ extName(c.name) }}</span><span class="fname">{{ c.name }}</span><span class="muted small">{{ fmtSize(c.size) }}</span></a>
+                </div>
+                <button v-if="canRemove(c)" type="button" class="icon-btn danger" title="Șterge" aria-label="Șterge contribuția" @click="removeContribution(c)"><Icon name="trash" /></button>
+              </li>
+            </ul>
+            <p v-else class="muted small">Nicio versiune sau comentariu încă.</p>
+            <form v-if="doc.informOpen" class="contrib-form" @submit.prevent="contribute(f)">
+              <textarea v-model="draft(f).comment" rows="2" maxlength="256" :placeholder="'Comentariul dvs. la „' + f.name + '” (opțional, cel mult 256 de caractere)'"></textarea>
+              <div class="contrib-act">
+                <span class="muted small" :class="{ 'warn-text': draft(f).comment.length > 240 }">{{ draft(f).comment.length }}/256</span>
+                <input :ref="'cv' + f.id" type="file" :accept="f.kind === 'word' ? '.doc,.docx,.odt,.rtf' : '.xls,.xlsx,.ods,.csv'" hidden @change="pickVersion(f, $event)" />
+                <span v-if="draft(f).file" class="chosen small"><Icon name="clip" />{{ draft(f).file.name }} <button type="button" class="icon-btn" aria-label="Renunță la fișier" @click="draft(f).file = null">×</button></span>
+                <button v-else type="button" class="btn sm" @click="$refs['cv' + f.id][0].click()"><Icon name="upload" />Versiunea mea</button>
+                <button class="btn sm primary" :disabled="sending === f.id">{{ sending === f.id ? 'Se trimite…' : 'Trimite' }}</button>
+              </div>
+            </form>
           </div>
         </section>
 
         <footer class="dfoot">
           <div class="dfoot-side">
             <button type="button" class="btn sm fav-btn" :class="{ on: doc.fav }" :aria-pressed="doc.fav ? 'true' : 'false'" @click="toggleFav(doc)"><Icon name="star" />{{ doc.fav ? 'Favorit' : 'Adaugă la favorite' }}</button>
-            <button v-if="signedPdfs.length" type="button" class="btn sm" @click="verifying = signedPdfs">Verifică semnăturile</button>
-            <button v-if="doc.canEdit && pending && !doc.refusal && store.me.mailEnabled" type="button" class="btn sm" :disabled="reminding" @click="remind">Retrimite e-mailul</button>
-            <template v-if="doc.canEdit && !nested">
-              <button type="button" class="btn sm" @click="addingLinked = true" title="Un document nou, cu semnatarii lui, care apare împreună cu acesta"><Icon name="link" />Adaugă document legat</button>
-              <button type="button" class="btn sm ghost" @click="linking = { q: '', pick: null }" title="Leagă acest document de un document existent">Leagă de alt document</button>
-            </template>
-            <button v-if="doc.canEdit && doc.bundle_id" type="button" class="btn sm ghost" @click="unlink">Scoate din pachet</button>
+            <button v-if="signedPdfs.length > 1" type="button" class="btn sm" @click="verifying = signedPdfs">Verifică toate semnăturile</button>
+            <button v-if="doc.canEdit && totals.done < totals.all && store.me.mailEnabled" type="button" class="btn sm" :disabled="reminding" @click="remind">Retrimite e-mailul</button>
           </div>
           <div class="dfoot-side">
             <button v-if="doc.unseen" type="button" class="btn sm" @click="markSeen">Marchează ca văzut</button>
@@ -1824,23 +1709,12 @@ const DocCard = {
         </label>
       </Modal>
       <Modal v-if="refusing" title="Refuzați semnarea?" ok-label="Refuz semnarea" busy-label="Se înregistrează…" danger :busy="refusing.busy" @close="refusing = null" @submit="refuse">
-        <p class="dialog-msg">Refuzați să semnați „{{ doc.title }}”<template v-if="behalf"> în locul lui {{ behalf.name }}</template>. Toate semnăturile de până acum<template v-if="doc.signers.some((s) => s.signed_at)"> ({{ doc.signers.filter((s) => s.signed_at).map((s) => s.name).join(', ') }})</template> se anulează, documentul este retras, iar autorul ({{ doc.author || '—' }}) primește un e-mail și o notificare cu motivul dvs.</p>
+        <p class="dialog-msg">Refuzați să semnați „{{ refusing.file.name }}”<template v-if="behalf(refusing.file)"> în locul lui {{ behalf(refusing.file).name }}</template>. Semnăturile de până acum ale acestui fișier<template v-if="refusing.file.signers.some((s) => s.signed_at)"> ({{ refusing.file.signers.filter((s) => s.signed_at).map((s) => s.name).join(', ') }})</template> se anulează, iar autorul ({{ doc.author || '—' }}) primește un e-mail și o notificare cu motivul dvs. Celelalte fișiere ale documentului nu sunt afectate.</p>
         <label class="field"><span>Motivul refuzului</span><textarea v-model="refusing.reason" rows="4" maxlength="2000" required autofocus placeholder="Ce trebuie corectat sau de ce nu puteți semna"></textarea></label>
-        <label class="check"><input type="checkbox" v-model="refusing.sure" required /><span>Confirm că refuz semnarea și că semnăturile existente se anulează.</span></label>
+        <label class="check"><input type="checkbox" v-model="refusing.sure" required /><span>Confirm că refuz semnarea și că semnăturile existente ale acestui fișier se anulează.</span></label>
       </Modal>
       <SignatureCheck v-if="verifying" :files="verifying" @close="verifying = null" />
       <FileVersions v-if="versionsOf" :file="versionsOf" @close="versionsOf = null" />
-      <DocForm v-if="addingLinked" :link-with="doc" @close="addingLinked = false" @saved="addingLinked = false" />
-      <Modal v-if="linking" wide title="Leagă de un document existent" ok-label="Leagă" @close="linking = null" @submit="linking.pick ? linkTo(linking.pick) : toast('Alegeți un document din listă.', true)">
-        <p class="dialog-msg">Alegeți documentul cu care „{{ doc.title }}” trebuie să apară împreună. Fiecare document își păstrează semnatarii și accesul.</p>
-        <input v-model="linking.q" class="mb10" placeholder="Caută după denumire sau număr…" autofocus @keydown.enter.prevent />
-        <div class="scroll link-pick" role="listbox" aria-label="Documente">
-          <button v-for="x in linkCandidates" :key="x.id" type="button" role="option" class="side-item" :class="{ on: linking.pick === x }" :aria-selected="linking.pick === x ? 'true' : 'false'" @click="linking.pick = x" @dblclick="linkTo(x)">
-            <span><b>{{ x.title }}</b> <span class="muted small">{{ x.doc_date ? fmtDay(x.doc_date) : 'fără dată' }}<template v-if="x.number"> · nr. {{ x.number }}</template><template v-if="x.bundle_id"> · în alt pachet</template></span></span>
-          </button>
-          <p v-if="!linkCandidates.length" class="muted small">Niciun document găsit (puteți lega doar documentele pe care le puteți modifica).</p>
-        </div>
-      </Modal>
     </article>`,
 };
 
@@ -2096,8 +1970,9 @@ const HomeView = {
     refused: refusedMine,
     // documentele mele (ca autor) aflate încă la semnare
     // (fără cele pe care le am chiar eu de semnat, care apar deja mai sus)
-    mine: () => byDeadline(store.docs.filter((d) => d.created_by === store.me.id && d.mySign !== 'pending' && !d.refusal && d.signers.some((s) => !s.signed_at))),
-    reviews: () => store.docs.filter((d) => d.reviewOpen).sort((a, b) => a.review_until.localeCompare(b.review_until)),
+    mine: () => byDeadline(store.docs.filter((d) => d.created_by === store.me.id && d.mySign !== 'pending' && !d.refused && d.signers.some((s) => !s.signed_at))),
+    // documentele spre informare încă deschise (cele fără termen la urmă)
+    informs: () => store.docs.filter((d) => d.informOpen).sort((a, b) => (a.review_until || '9999').localeCompare(b.review_until || '9999')),
     away() {
       const t = store.today || today();
       return store.absences
@@ -2110,7 +1985,7 @@ const HomeView = {
       return [
         { key: 'sign', n: this.toSign.length, label: 'de semnat de dvs.', sub: this.overdueMine ? this.overdueMine + ' cu termen depășit' : '', cls: this.overdueMine ? 'red' : this.toSign.length ? 'amber' : '', href: '#notificari', icon: 'pen' },
         { key: 'new', n: this.fresh.length, label: this.fresh.length === 1 ? 'document nou' : 'documente noi', sub: 'încă nedeschise', cls: this.fresh.length ? 'blue' : '', href: '#notificari', icon: 'file' },
-        { key: 'rev', n: this.reviews.length, label: this.reviews.length === 1 ? 'avizare deschisă' : 'avizări deschise', sub: this.reviews.length ? 'prima se închide ' + fmtDay(this.reviews[0].review_until) : '', cls: '', href: '#documente', icon: 'review' },
+        { key: 'inf', n: this.informs.length, label: 'spre informare', sub: this.informs.length && this.informs[0].review_until ? 'primul termen: ' + fmtDay(this.informs[0].review_until) : '', cls: '', href: '#documente', icon: 'review' },
         { key: 'away', n: this.away.length, label: this.away.length === 1 ? 'coleg absent azi' : 'colegi absenți azi', sub: '', cls: '', href: '#angajati', icon: 'calendar' },
       ];
     },
@@ -2169,10 +2044,10 @@ const HomeView = {
           </ul>
           <p v-else class="muted small">Toți colegii sunt prezenți.</p>
         </section>
-        <section v-if="reviews.length" class="card side-box">
-          <h3><Icon name="review" />Avizări deschise</h3>
+        <section v-if="informs.length" class="card side-box">
+          <h3><Icon name="review" />Spre informare</h3>
           <ul class="rev-list">
-            <li v-for="d in reviews.slice(0, 6)" :key="d.id"><span class="rev-title" :title="d.title">{{ d.title }}</span><span class="muted small">până la {{ fmtDay(d.review_until) }}</span></li>
+            <li v-for="d in informs.slice(0, 6)" :key="d.id"><span class="rev-title" :title="d.title">{{ d.title }}</span><span class="muted small">{{ d.review_until ? 'până la ' + fmtDay(d.review_until) : 'fără termen' }}</span></li>
           </ul>
         </section>
       </aside>
@@ -2187,7 +2062,7 @@ const InboxView = {
   data: () => ({ editing: undefined, show: 'all' }),
   computed: {
     toSign: () => byDeadline(store.docs.filter((d) => d.mySign === 'pending')),
-    fresh: () => store.docs.filter((d) => d.unseen && d.mySign !== 'pending' && !(d.refusal && d.created_by === store.me.id)),
+    fresh: () => store.docs.filter((d) => d.unseen && d.mySign !== 'pending' && !(d.refused && d.created_by === store.me.id)),
     refused: refusedMine,
     total() {
       return this.toSign.length + this.fresh.length + this.refused.length;
@@ -3264,9 +3139,8 @@ const SettingsView = {
   },
   methods: {
     fill(s) {
-      this.f = { ...s, smtp_pass: '', clear_password: false, office_secret: '', clear_office_secret: false };
+      this.f = { ...s, smtp_pass: '', clear_password: false };
       store.me.mailEnabled = !!s.smtp_host;
-      store.me.office = !!(s.office_url && s.has_office_secret);
     },
     async save() {
       this.busy = true;
@@ -3284,7 +3158,7 @@ const SettingsView = {
       <div class="page-head">
         <div>
           <h1>Setări</h1>
-          <p class="muted page-sub">E-mailul pentru notificări, editorul de documente și copia de rezervă a datelor.</p>
+          <p class="muted page-sub">E-mailul pentru notificări, asistenții AI și copia de rezervă a datelor.</p>
         </div>
       </div>
       <div class="settings-grid">
@@ -3325,24 +3199,8 @@ const SettingsView = {
           </div>
         </form>
         <div v-else class="card panel boot-panel"><span class="spinner"></span></div>
-        <!-- coloana din mijloc: editorul de documente, cu asistenții AI dedesubt -->
+        <!-- coloana din mijloc: asistenții AI -->
         <div v-if="f" class="settings-col stack">
-        <form class="card panel" @submit.prevent="save">
-          <div class="panel-head">
-            <h2>Editor de documente</h2>
-            <span class="pill" :class="f.office_url && (f.has_office_secret || f.office_secret) ? 'green' : 'gray'">{{ f.office_url && f.has_office_secret ? 'Activ' : 'Dezactivat' }}</span>
-          </div>
-          <p class="muted small">Serverul ONLYOFFICE Docs din rețeaua internă, pentru deschiderea și modificarea fișierelor direct în pagină (avizare). Cheia secretă este aceeași cu JWT_SECRET al serverului de documente.</p>
-          <label class="field"><span>Adresa serverului de documente</span><input v-model="f.office_url" maxlength="200" placeholder="ex. http://docs.ansc.local:8080" /></label>
-          <label class="field"><span>Cheia secretă (JWT)</span>
-            <input v-model="f.office_secret" type="password" autocomplete="new-password" :disabled="f.clear_office_secret" :placeholder="f.has_office_secret ? '•••••••• (salvată)' : ''" />
-          </label>
-          <label class="field"><span>Adresa aplicației pentru serverul de documente <span class="opt">(opțional)</span></span><input v-model="f.office_app_url" maxlength="200" placeholder="implicit: Adresa aplicației; ex. http://10.0.0.5:3080" /></label>
-          <label v-if="f.has_office_secret" class="check pull-up"><input type="checkbox" v-model="f.clear_office_secret" /> Șterge cheia salvată (dezactivează editorul)</label>
-          <div class="panel-foot">
-            <button class="btn primary" :disabled="busy">Salvează setările</button>
-          </div>
-        </form>
         <form class="card panel" @submit.prevent="save">
           <div class="panel-head">
             <h2>Asistenți AI (MCP)</h2>
@@ -3749,7 +3607,7 @@ const THEMES = [
 
 // ---------- aplicația ----------
 const App = {
-  components: { Login, ForcedPassword, Brand, Modal, DialogHost, PasswordFields, HomeView, DocsView, InboxView, OrgView, PeopleView, CategoriesView, SettingsView, AuditView, OfficeEditor, AiTokens, Watermark, Icon },
+  components: { Login, ForcedPassword, Brand, Modal, DialogHost, PasswordFields, HomeView, DocsView, InboxView, OrgView, PeopleView, CategoriesView, SettingsView, AuditView, AiTokens, Watermark, Icon },
   data: () => ({ pass: null, passBusy: false, bump: false, ai: false, menu: false, theme: readTheme(), themes: THEMES }),
   // meniul contului se închide la un clic în afara lui sau cu Escape
   mounted() {
@@ -3878,7 +3736,6 @@ const App = {
         <main class="page" :class="pageClass"><component :is="view" /></main>
         <AiTokens v-if="ai" @close="ai = false" />
         <Modal v-if="pass" title="Schimbă parola" :busy="passBusy" @close="pass = null" @submit="savePass"><PasswordFields v-model="pass" /></Modal>
-        <OfficeEditor v-if="store.editor" :key="store.editor.fileId" :file-id="store.editor.fileId" @close="store.editor = null" />
         <Watermark />
       </template>
     </template>

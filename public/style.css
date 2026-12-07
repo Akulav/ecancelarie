@@ -673,10 +673,10 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 /* ---------- setări + copie de rezervă: o singură pagină, fără derulare ---------- */
 .page.fit { height: calc(100vh - 58px); padding-bottom: 24px; display: flex; flex-direction: column; }
 .settings-page { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: 1400px; margin: 0 auto; }
-/* trei coloane: e-mail, editorul de documente, copia de rezervă */
+/* trei coloane: e-mail, asistenții AI, copia de rezervă */
 .settings-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-content: center; }
 .settings-col { display: grid; gap: 20px; grid-template-rows: 1fr 1fr; min-height: 0; }
-/* editorul ocupă restul coloanei; panoul asistenților AI rămâne compact dedesubt */
+/* coloana din mijloc: panoul asistenților AI */
 .settings-col.stack { grid-template-rows: 1fr auto; }
 .panel-foot .grow { flex: 1; }
 .panel { padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
@@ -706,7 +706,7 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
   .settings-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .settings-col, .settings-col.stack { grid-template-rows: none; }
 }
-/* coloana din mijloc (editor + asistenți AI) încape fără derulare doar pe ferestre înalte;
+/* coloana din mijloc (asistenții AI) încape fără derulare doar pe ferestre înalte;
    pe cele mai joase păstrăm cele trei coloane, dar pagina se derulează normal */
 @media (max-height: 879px) {
   .page.fit { height: auto; display: block; }
@@ -1048,22 +1048,6 @@ a.plain:hover { color: var(--accent); text-decoration: underline; }
 .dfile { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 4px 8px; }
 .dfile .file { min-width: 0; }
 .dfile-meta { grid-column: 1 / -1; font-size: 12px; color: var(--muted); padding-left: 10px; }
-.review-note { display: flex; align-items: flex-start; gap: 8px; margin: 12px 0 0; padding: 9px 11px; border-radius: 9px; background: var(--accent-soft); color: var(--accent-dark); }
-.review-note .icon { width: 15px; height: 15px; flex: 0 0 auto; margin-top: 2px; }
-body.noscroll { overflow: hidden; }
-.oo-overlay { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; background: var(--bg); }
-.oo-bar { flex: 0 0 auto; display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--surface); border-bottom: 1px solid var(--border); min-height: 52px; }
-.oo-title { display: flex; flex-direction: column; min-width: 0; max-width: 34%; line-height: 1.25; }
-.oo-title b, .oo-title span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.oo-title span { color: var(--muted); }
-.oo-note { flex: 1; min-width: 0; color: var(--muted); overflow: hidden; text-overflow: ellipsis; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
-.oo-note.warn { color: var(--danger); }
-.oo-bar .btn:last-child { margin-left: auto; }
-.oo-body { position: relative; flex: 1; min-height: 0; }
-.oo-host, .oo-host > * { position: absolute; inset: 0; width: 100%; height: 100%; border: 0; }
-.oo-msg { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); background: var(--bg); }
-.oo-err { max-width: 460px; padding: 20px 22px; display: grid; gap: 8px; justify-items: start; }
-.oo-err p { margin: 0; }
 .vlist { display: grid; gap: 6px; }
 .vrow { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--border); border-radius: 9px; }
 .vrow.current { background: var(--accent-soft); border-color: var(--xb-c9d8ec); }
@@ -1071,9 +1055,6 @@ body.noscroll { overflow: hidden; }
 .vtxt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 @media (max-width: 860px) {
   .review-row { grid-template-columns: 1fr; }
-  .oo-bar { flex-wrap: wrap; }
-  .oo-title { max-width: none; flex: 1 1 100%; }
-  .oo-note { flex-basis: 100%; order: 5; }
 }
 
 /* absențe */
@@ -1176,46 +1157,58 @@ a.btn { text-decoration: none; }
   .home-head .btn { display: none; }
 }
 
-/* pachete de documente legate */
-.d-pack { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 1px 8px 1px 6px; white-space: nowrap; }
-.d-pack .icon { width: 13px; height: 13px; }
-.dbundle h4 .pill { margin-left: 0; }
-.dbundle h4 .push { margin-left: auto; text-transform: none; letter-spacing: 0; font-weight: 600; }
-.bundle-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
-.bundle-list > li { border: 1px solid var(--border); border-radius: 10px; background: var(--xb-ffffff); overflow: hidden; }
-.bundle-list > li.open { border-color: var(--xb-b9cbe2); }
-.bundle-row { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
-.bundle-row:hover { background: var(--xb-f6f8fb); }
-.bundle-row > .icon { width: 16px; height: 16px; color: var(--accent); flex: 0 0 auto; }
-.bundle-txt { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.bundle-txt b { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.bundle-txt .small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dcard.open .bundle-row .d-chev { transform: none; color: var(--muted); }
-.bundle-list > li.open .bundle-row .d-chev { transform: rotate(180deg); color: var(--accent); }
-.bundle-list .dpanel { padding: 12px; background: var(--xb-ffffff); }
-.bundle-list .dgrid { grid-template-columns: minmax(0, 1fr); gap: 12px; }
-.bundle-list .dcard { border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none; margin: 0; }
-.bundle-list .dcard > .drow { display: none; }
-.link-note { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; padding: 8px 12px; border-radius: 9px; background: var(--accent-soft); color: var(--accent); font-size: 13px; font-weight: 500; }
-.link-note .icon { width: 16px; height: 16px; flex: 0 0 auto; }
-.split-opt { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding: 12px 14px; border: 1px dashed var(--xb-b9cbe2); border-radius: 12px; cursor: pointer; background: var(--xb-fbfcfe); }
-.split-opt.on { border-style: solid; border-color: var(--accent); background: var(--accent-soft); }
-.split-opt > input { margin-top: 3px; }
-.split-opt > span:last-child { display: flex; flex-direction: column; gap: 2px; }
-.split-ico { display: inline-flex; width: 30px; height: 30px; border-radius: 8px; align-items: center; justify-content: center; background: var(--xb-ffffff); color: var(--accent); flex: 0 0 auto; box-shadow: 0 0 0 1px var(--xb-d3e2f4); }
-.split-ico .icon { width: 16px; height: 16px; }
-.split-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
-.split-tabs button { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; padding: 5px 8px; border: 1px solid var(--xb-d3dbe6); border-radius: 9px; background: var(--xb-ffffff); font: inherit; font-size: 13px; color: inherit; cursor: pointer; }
-.split-tabs button .fname { max-width: 180px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.split-tabs button.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 600; }
-.split-tabs button.empty .pill { background: var(--xb-fdecea); color: var(--danger); }
+/* ---------- semnarea pe fiecare PDF (formular) ---------- */
+.sign-step { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+.pdf-list { display: grid; gap: 8px; }
+.pdf-card { border: 1px solid var(--border); border-radius: 11px; background: var(--surface); padding: 8px 10px; transition: border-color .12s, box-shadow .12s; }
+.pdf-card.on { border-color: var(--xb-b9cbe2); }
+.pdf-card.cur { border-color: var(--accent); box-shadow: var(--ring); }
+.pdf-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.pdf-card-head .fname { flex: 1; min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pdf-toggle { flex: 0 0 auto; margin: 0; padding: 3px 8px; border-radius: 7px; background: var(--xb-f6f8fb); font-size: 13px; font-weight: 600; }
+.pdf-card.on .pdf-toggle { background: var(--accent-soft); color: var(--accent); }
+.pdf-card-sum { margin: 6px 0 0 4px; }
+.pdf-card-body { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--border); }
 .rv-split + .rv-split { margin-top: 8px; }
 .rv-split .rv-chain { margin-top: 4px; }
-.link-pick { max-height: 320px; display: grid; gap: 2px; }
 @media (max-width: 860px) {
-  .dbundle h4 { flex-wrap: wrap; }
-  .bundle-row .pill { display: none; }
+  .sign-step { grid-template-columns: 1fr; }
 }
+
+/* ---------- semnarea pe fiecare PDF (card) ---------- */
+.pill.sm { font-size: 11px; padding: 1px 7px; }
+.fsign { padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); }
+.fsign + .fsign { margin-top: 10px; }
+.fsign.mine { border-color: var(--xb-f5d490); }
+.fsign.refused { border-color: var(--xb-fecdca); border-left: 3px solid var(--danger); }
+.fsign.done { border-color: var(--xb-bfe8d1); }
+.fsign-head { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; min-width: 0; }
+.fsign-head .fname { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fsign-signed { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 10px; }
+.fsign-signed > .icon { width: 15px; height: 15px; color: var(--xt-05603a); }
+.frefused { margin-top: 10px; }
+.frefused p { margin: 0 0 10px; }
+.dfile .pill { flex: 0 0 auto; }
+
+/* ---------- spre informare: versiuni și comentarii ---------- */
+.dinform { margin-top: 16px; }
+.dinform h4 .pill { margin-left: 4px; }
+.finform { padding: 10px 12px; border: 1px solid var(--border); border-radius: 11px; background: var(--surface); }
+.finform + .finform { margin-top: 10px; }
+.finform-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.contribs { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 8px; }
+.contribs > li { display: flex; align-items: flex-start; gap: 10px; padding: 8px 10px; border-radius: 9px; background: var(--xb-f7f9fb); }
+.contrib-body { flex: 1; min-width: 0; display: grid; gap: 4px; }
+.contrib-meta { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.contrib-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.file.sm { font-size: 12.5px; width: fit-content; }
+.contrib-form { display: grid; gap: 6px; margin-top: 4px; }
+.contrib-form textarea { resize: vertical; min-height: 54px; }
+.contrib-act { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.contrib-act > .muted { margin-right: auto; }
+.chosen { display: inline-flex; align-items: center; gap: 4px; max-width: 260px; padding: 2px 4px 2px 8px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); }
+.chosen .icon { width: 13px; height: 13px; flex: 0 0 auto; }
+.chosen .icon-btn { width: 22px; height: 22px; }
 
 /* alegerea temei din meniul contului */
 .um-theme { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px 6px; border-top: 1px solid var(--border); margin-top: 4px; }

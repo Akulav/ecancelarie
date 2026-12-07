@@ -159,14 +159,42 @@ module.exports = function registerMcp(app, h) {
     units: new Map(db.prepare('SELECT id, name FROM units').all().map((u) => [u.id, u.name])),
     users: new Map(db.prepare('SELECT id, full_name FROM users').all().map((u) => [u.id, u.full_name])),
   });
-  const signStatus = (d) => {
-    if (!d.signers.length) return 'fără semnatari';
-    if (d.refusal) return `semnare refuzată de ${d.refusal.name}: ${d.refusal.reason}; semnăturile au fost anulate, autorul trebuie să repună documentul în circulație`;
-    const done = d.signers.filter((s) => s.signed_at).length;
-    if (done === d.signers.length) return 'semnat de toți';
-    const turn = d.signers.find((s) => s.id === d.signTurn);
-    return `${done}/${d.signers.length} semnături; la rând: ${turn ? turn.name : '—'}`;
+  // Starea semnării unui PDF (fiecare are lanțul lui) și, pe scurt, a tuturor fișierelor unui document.
+  const fileStatus = (f) => {
+    if (!f.signers.length) return null;
+    if (f.refusal) return `refuzat de ${f.refusal.name}: ${f.refusal.reason}; semnăturile au fost anulate, autorul trebuie să repună fișierul în circulație`;
+    const done = f.signers.filter((x) => x.signed_at).length;
+    if (done === f.signers.length) return 'semnat de toți';
+    const turn = f.signers.find((x) => x.id === f.signTurn);
+    return `${done}/${f.signers.length} semnături; la rând: ${turn ? turn.name : '—'}`;
   };
+  const signStatus = (d) => {
+    const parts = d.files.filter((f) => f.signers.length).map((f) => `${f.name}: ${fileStatus(f)}`);
+    return parts.length ? parts.join(' | ') : 'fără semnatari';
+  };
+  // „signers” din argumente -> forma așteptată de readDoc: { f12: [id…] } (fișier existent), { n0: [id…] } (al câtelea
+  // fișier atașat acum). Fișierul se indică prin id (existent) sau prin nume (atașat acum sau existent).
+  function signerMap(list, newNames, existing) {
+    if (list === undefined || list === null) return {};
+    if (!Array.isArray(list)) throw fail(400, '„signers” trebuie să fie o listă de { file, signer_ids }.');
+    const out = {};
+    for (const e of list) {
+      const ref = e && e.file;
+      const num = Number(ref);
+      let key = null;
+      if (isId(num) && existing.some((f) => f.id === num)) key = 'f' + num;
+      else {
+        const nm = String(ref ?? '').toLowerCase();
+        const i = newNames.findIndex((n) => n.toLowerCase() === nm);
+        const ex = existing.find((f) => f.name.toLowerCase() === nm);
+        key = i >= 0 ? 'n' + i : ex ? 'f' + ex.id : null;
+      }
+      if (!key) throw fail(400, `Fișierul „${ref}” din „signers” nu se află în document.`);
+      out[key] = ids(e.signer_ids);
+    }
+    return out;
+  }
+  const fileNames = (list) => (Array.isArray(list) ? list.map((f) => str(path.basename(String(f?.name ?? '')), 200)) : []);
   function getDoc(req, id) {
     const d = isId(id) ? h.listDocuments(req.user, id)[0] : null;
     if (!d) throw fail(404, `Documentul #${id} nu a fost găsit sau nu aveți acces la el.`);
@@ -223,9 +251,22 @@ module.exports = function registerMcp(app, h) {
     tag_ids: idsSchema('Etichetele (vezi list_categories).'),
     unit_ids: idsSchema('Subdiviziunile cu acces, doar la „restricted” (vezi list_units).'),
     user_ids: idsSchema('Persoanele cu acces, doar la „restricted” (vezi list_people).'),
-    signer_ids: idsSchema('Semnatarii, în ordinea semnării (vezi list_people). Fiecare primește documentul când îi vine rândul.'),
-    review_until: { type: 'string', description: 'Avizare: până la această dată (AAAA-LL-ZZ, inclusiv) cei care văd documentul pot propune modificări în editor. Șir gol = fără avizare.' },
-    sign_until: { type: 'string', description: 'Termenul de semnare (AAAA-LL-ZZ); cu o zi înainte și apoi zilnic, semnatarul aflat la rând primește o reamintire. Șir gol = fără termen.' },
+    signers: {
+      type: 'array',
+      description:
+        'Semnarea: se semnează doar fișierele PDF, fiecare cu propriul lanț (ordinea din signer_ids = ordinea semnării; vezi list_people). Aceeași persoană poate fi în lanțurile mai multor PDF-uri și le semnează pe fiecare. Lanțurile PDF-urilor diferite merg în paralel. file = numele unui fișier atașat acum sau id-ul unui fișier existent. La update_document, fișierele nemenționate își păstrează lanțul; signer_ids gol = fără semnare pentru acel fișier.',
+      items: {
+        type: 'object',
+        properties: { file: { type: ['string', 'integer'] }, signer_ids: { type: 'array', items: { type: 'integer' } } },
+        required: ['file', 'signer_ids'],
+      },
+    },
+    informare: {
+      type: 'boolean',
+      description: 'Spre informare: cei care văd documentul pot încărca propria versiune a fișierelor Word / Excel și comentarii scurte (cel mult 256 de caractere). Documentul trebuie să aibă cel puțin un fișier Word sau Excel.',
+    },
+    review_until: { type: 'string', description: 'Termenul informării (AAAA-LL-ZZ, inclusiv); șir gol = fără termen.' },
+    sign_until: { type: 'string', description: 'Termenul de semnare (AAAA-LL-ZZ); cu o zi înainte și apoi zilnic, semnatarii aflați la rând primesc o reamintire. Șir gol = fără termen.' },
   };
   const filesSchema = {
     type: 'array',
@@ -349,30 +390,37 @@ module.exports = function registerMcp(app, h) {
           visibility: d.visibility,
           shared_with_units: d.unitIds.map((u) => ({ id: u, name: m.units.get(u) })),
           shared_with_people: d.userIds.map((u) => ({ id: u, name: m.users.get(u) })),
-          review_until: d.review_until || null,
-          review_open: d.reviewOpen,
+          informare: d.informare,
+          informare_until: d.informare ? d.review_until || null : undefined,
+          informare_open: d.informOpen,
           sign_until: d.sign_until || null,
           favorite: d.fav || undefined,
-          // pachet: documentele legate (doar cele pe care utilizatorul le vede), fiecare cu semnatarii lui
-          linked_documents: d.bundle_id
-            ? h.listDocuments(req.user).filter((x) => x.bundle_id === d.bundle_id && x.id !== d.id).map((x) => ({ id: x.id, title: x.title, signing: signStatus(x) }))
-            : undefined,
+          // fișierele originale; fiecare PDF cu lanțul lui de semnare și ultima versiune semnată (cu id pentru read_file),
+          // fiecare fișier Word / Excel cu versiunile și comentariile primite la informare
           files: d.files.map((f) => ({
             id: f.id,
             name: f.name,
             size: f.size,
-            signed_version_by: f.signed_by_name || undefined,
+            type: f.pdf ? 'pdf' : f.kind || undefined,
             version: f.version > 1 ? f.version : undefined,
             edited_by: f.edited_by_name || undefined,
-          })),
-          signers: d.signers.map((s, i) => ({
-            order: i + 1,
-            id: s.id,
-            name: s.name,
-            signed_at: s.signed_at,
-            absent_today: s.absent ? `${s.absent.kind} până la ${s.absent.to_date}${s.absent.substitute_name ? ', înlocuit de ' + s.absent.substitute_name : ''}` : undefined,
-            signed_by_substitute: s.signed_by_name || undefined,
-            inactive: s.active ? undefined : true,
+            signing: fileStatus(f) || undefined,
+            signers: f.signers.length
+              ? f.signers.map((x, i) => ({
+                  order: i + 1,
+                  id: x.id,
+                  name: x.name,
+                  signed_at: x.signed_at,
+                  absent_today: x.absent ? `${x.absent.kind} până la ${x.absent.to_date}${x.absent.substitute_name ? ', înlocuit de ' + x.absent.substitute_name : ''}` : undefined,
+                  signed_by_substitute: x.signed_by_name || undefined,
+                  inactive: x.active ? undefined : true,
+                }))
+              : undefined,
+            my_sign: f.mySign || undefined,
+            signed_version: f.signed ? { file_id: f.signed.id, name: f.signed.name, uploaded_by: f.signed.signed_by_name, at: f.signed.created_at } : undefined,
+            informare: f.contributions.length
+              ? f.contributions.map((c) => ({ by: c.user_name, at: c.created_at, comment: c.comment || undefined, version: c.name || undefined }))
+              : undefined,
           })),
           signing: signStatus(d),
           my_sign: d.mySign,
@@ -507,16 +555,8 @@ module.exports = function registerMcp(app, h) {
       name: 'create_document',
       title: 'Adaugă un document',
       description:
-        'Creează un document nou (doar editorii și administratorii, cu un jeton care permite modificări). Dacă are semnatari, primul este anunțat prin e-mail. Verificați id-urile cu list_people / list_categories / list_units înainte.',
-      inputSchema: {
-        type: 'object',
-        properties: {
-          ...docFields,
-          files: filesSchema,
-          link_with: { type: 'integer', description: 'Opțional: id-ul unui document existent (pe care îl puteți modifica). Noul document intră în pachetul lui, ca documente legate cu semnatari diferiți (ex. o anexă semnată de alte persoane).' },
-        },
-        required: ['title'],
-      },
+        'Creează un document nou (doar editorii și administratorii, cu un jeton care permite modificări). Primul semnatar al fiecărui PDF este anunțat prin e-mail. Verificați id-urile cu list_people / list_categories / list_units înainte.',
+      inputSchema: { type: 'object', properties: { ...docFields, files: filesSchema }, required: ['title'] },
       annotations: WRITE,
       run: async (req, a) => {
         needEditor(req);
@@ -527,13 +567,13 @@ module.exports = function registerMcp(app, h) {
             doc_date: a.doc_date,
             description: a.description,
             visibility: a.visibility,
+            informare: a.informare === true,
             review_until: a.review_until,
             sign_until: a.sign_until,
             tagIds: a.tag_ids,
             unitIds: a.unit_ids,
             userIds: a.user_ids,
-            signerIds: a.signer_ids,
-            link_with: a.link_with,
+            signers: signerMap(a.signers, fileNames(a.files), []),
           },
           null
         );
@@ -546,7 +586,7 @@ module.exports = function registerMcp(app, h) {
       name: 'update_document',
       title: 'Modifică un document',
       description:
-        'Modifică un document existent (autorul sau un administrator). Se schimbă doar câmpurile trimise; listele (tag_ids, signer_ids…) înlocuiesc lista veche. Cine a semnat deja rămâne în lanț. Se pot adăuga fișiere (add_files) și elimina fișiere nesemnate (remove_file_ids).',
+        'Modifică un document existent (autorul sau un administrator). Se schimbă doar câmpurile trimise; listele (tag_ids, user_ids…) înlocuiesc lista veche, iar în signers doar lanțurile fișierelor menționate se schimbă. Cine a semnat deja rămâne în lanț. Se pot adăuga fișiere (add_files) și elimina fișiere încă nesemnate (remove_file_ids).',
       inputSchema: {
         type: 'object',
         properties: { id: { type: 'integer' }, ...docFields, add_files: filesSchema, remove_file_ids: idsSchema('Fișierele de eliminat (versiunile semnate nu se pot elimina).') },
@@ -565,12 +605,17 @@ module.exports = function registerMcp(app, h) {
             doc_date: pick('doc_date', d.doc_date),
             description: pick('description', d.description),
             visibility: pick('visibility', d.visibility),
+            informare: pick('informare', d.informare) === true,
             review_until: pick('review_until', d.review_until),
             sign_until: pick('sign_until', d.sign_until),
             tagIds: pick('tag_ids', d.tagIds),
             unitIds: pick('unit_ids', d.unitIds),
             userIds: pick('user_ids', d.userIds),
-            signerIds: pick('signer_ids', d.signers.map((s) => s.id)),
+            // lanțurile actuale, peste care se aplică doar cele trimise
+            signers: {
+              ...Object.fromEntries(d.files.map((f) => ['f' + f.id, f.signers.map((x) => x.id)])),
+              ...signerMap(a.signers, fileNames(a.add_files), d.files),
+            },
             removeFileIds: a.remove_file_ids,
           },
           d.id
@@ -583,18 +628,18 @@ module.exports = function registerMcp(app, h) {
     {
       name: 'remind_signer',
       title: 'Retrimite notificarea de semnare',
-      description: 'Retrimite e-mailul către semnatarul aflat la rând (autorul documentului sau un administrator; cel mult o dată la 5 minute pentru același document).',
+      description: 'Retrimite e-mailul către semnatarii aflați la rând la fiecare PDF al documentului (autorul documentului sau un administrator; cel mult o dată la 5 minute pentru același document).',
       inputSchema: { type: 'object', properties: { id: { type: 'integer', description: 'Id-ul documentului.' } }, required: ['id'] },
       annotations: { ...WRITE, openWorldHint: true },
       run: async (req, a) => {
         needEditor(req);
         const d = getDoc(req, Number(a.id));
         if (!d.canEdit) throw fail(403, 'Doar autorul documentului sau un administrator poate retrimite notificarea.');
-        const turn = h.currentSigner(d.id);
-        if (!turn) throw fail(400, 'Toți semnatarii au semnat deja.');
+        const turns = h.docTurns(d.id);
+        if (!turns.length) throw fail(400, 'Nu așteaptă nimeni să semneze: fișierele sunt semnate sau au semnarea refuzată.');
         if (Date.now() - (h.reminded.get(d.id) || 0) < 5 * 60000) throw fail(429, 'Notificarea a fost retrimisă recent. Reîncercați peste câteva minute.');
         h.reminded.set(d.id, Date.now());
-        return json({ mail: await h.notifySigners(req, d.id, [turn]) });
+        return json({ mail: await h.notifySigners(req, d.id, turns) });
       },
     },
     {
@@ -618,7 +663,7 @@ module.exports = function registerMcp(app, h) {
   const INSTRUCTIONS =
     'e-Management ANSC: sistemul intern de documente al Agenției Naționale pentru Soluționarea Contestațiilor. ' +
     'Lucrați în numele utilizatorului indicat de whoami și vedeți doar documentele la care are acces. ' +
-    'Documentele au fișiere atașate, etichete grupate pe categorii și, opțional, un lanț de semnatari care semnează pe rând ' +
+    'Documentele au fișiere atașate și etichete grupate pe categorii. Se semnează doar PDF-urile: fiecare PDF are, opțional, propriul lanț de semnatari, care semnează pe rând ' +
     '(semnarea cere tokenul fizic al persoanei, deci nu se poate face prin acest server). ' +
     'Căutați cu search_documents, citiți cu get_document și read_file; id-urile pentru persoane, subdiviziuni și etichete vin din list_people, list_units, list_categories. ' +
     'Înainte de a crea sau modifica un document, confirmați cu utilizatorul conținutul și semnatarii. Interfața și datele sunt în limba română.';

@@ -15,16 +15,17 @@ const crypto = require('node:crypto');
 const { Readable } = require('node:stream');
 const { pipeline, finished } = require('node:stream/promises');
 const { once } = require('node:events');
-const { db, tx, UPLOAD_DIR, DATA_DIR } = require('./db');
+const { db, tx, migrateSigning, UPLOAD_DIR, DATA_DIR } = require('./db');
 
 const MAGIC = 'ANSC-BACKUP 1';
 const STORED = /^[0-9a-f]{32}$/;
 // Ordinea contează doar la ștergere (copiii înaintea părinților); sesiunile nu se exportă.
 // file_versions = versiunile anterioare ale fișierelor modificate în editor, absences = absențele angajaților,
-// document_favorites = documentele cu stea (toate lipsesc din backupurile vechi).
+// document_favorites = documentele cu stea, file_contributions = versiunile și comentariile de la informare
+// (toate lipsesc din backupurile vechi).
 const TABLES = [
   'units', 'users', 'absences', 'categories', 'tags', 'documents',
-  'document_files', 'file_versions', 'document_tags', 'document_units', 'document_users', 'document_seen', 'document_signers',
+  'document_files', 'file_versions', 'file_contributions', 'document_tags', 'document_units', 'document_users', 'document_seen', 'document_signers',
   'document_favorites',
 ];
 const bad = (message) => Object.assign(new Error(message), { expose: true });
@@ -35,7 +36,7 @@ async function* archive() {
   // Instantaneu sincron al bazei de date: nicio altă cerere nu se poate intercala aici.
   const tables = {};
   for (const t of TABLES) tables[t] = db.prepare(`SELECT * FROM ${t}`).all();
-  const stored = [...tables.document_files, ...tables.file_versions].map((f) => f.stored);
+  const stored = [...tables.document_files, ...tables.file_versions, ...tables.file_contributions].map((f) => f.stored).filter(Boolean);
   const missing = new Set(stored.filter((s) => !fs.existsSync(path.join(UPLOAD_DIR, s))));
   const json = Buffer.from(JSON.stringify({ format: 1, created_at: new Date().toISOString(), missing: [...missing], tables }));
 
@@ -181,11 +182,11 @@ async function importArchive(input) {
   const stage = fs.mkdtempSync(path.join(DATA_DIR, 'import-'));
   try {
     const { data, files } = await readArchive(input, stage);
-    if (data.format !== 1 || !data.tables || !TABLES.every((t) => Array.isArray(data.tables[t]) || t.startsWith('document_s') || t === 'file_versions' || t === 'absences' || t === 'document_favorites')) {
+    if (data.format !== 1 || !data.tables || !TABLES.every((t) => Array.isArray(data.tables[t]) || t.startsWith('document_s') || ['file_versions', 'file_contributions', 'absences', 'document_favorites'].includes(t))) {
       throw bad('Versiune de backup necunoscută.');
     }
     const missing = new Set(data.missing || []);
-    const allFiles = [...data.tables.document_files, ...(data.tables.file_versions || [])];
+    const allFiles = [...data.tables.document_files, ...(data.tables.file_versions || []), ...(data.tables.file_contributions || []).filter((c) => c.stored)];
     for (const f of allFiles) {
       if (!STORED.test(f.stored) || (!files.has(f.stored) && !missing.has(f.stored))) throw bad('Arhiva nu conține toate fișierele documentelor.');
     }
@@ -211,6 +212,8 @@ async function importArchive(input) {
       }
       if (!db.prepare("SELECT 1 FROM users WHERE role = 'admin' AND active = 1").get()) throw bad('Backupul nu conține niciun administrator activ.');
     });
+    // un backup de dinainte de 2.0 are lanțul de semnare pe document: devine lanțul fiecărui PDF
+    migrateSigning();
 
     // 3. Fișierele care nu mai aparțin niciunui document se șterg.
     const keep = new Set(allFiles.map((f) => f.stored));

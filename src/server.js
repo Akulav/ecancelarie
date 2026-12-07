@@ -3,13 +3,12 @@ const path = require('node:path');
 const fs = require('node:fs');
 const crypto = require('node:crypto');
 const { pipeline } = require('node:stream/promises');
-const { Readable, Transform } = require('node:stream');
+const { Readable } = require('node:stream');
 const Fastify = require('fastify');
 const { db, tx, hashPassword, checkPassword, UPLOAD_DIR, DATA_DIR, INITIAL_PASSWORD_FILE } = require('./db');
 const mail = require('./mail');
 const backup = require('./backup');
 const pdfsig = require('./pdfsig');
-const office = require('./office');
 const zip = require('./zip');
 
 const PORT = Number(process.env.PORT) || 3080;
@@ -85,11 +84,9 @@ function accessClause(user) {
       OR EXISTS (SELECT 1 FROM document_signers x WHERE x.document_id = d.id AND x.user_id = ?)
       OR EXISTS (SELECT 1 FROM document_units x WHERE x.document_id = d.id AND x.unit_id IN (${marks}))
       OR EXISTS (SELECT 1 FROM document_signers x JOIN absences ab ON ab.user_id = x.user_id
-                 WHERE x.document_id = d.id AND x.signed_at IS NULL AND ab.substitute_id = ? AND ab.from_date <= ? AND ab.to_date >= ?))
-      AND (d.refused_at IS NULL OR d.created_by = ? OR d.refused_by = ?)`,
-    // înlocuitorul unei persoane absente vede documentele pe care aceasta le are de semnat;
-    // un document cu semnarea refuzată este retras: îl văd doar autorul și cel care a refuzat
-    params: [user.id, user.id, user.id, ...chain, user.id, localToday(), localToday(), user.id, user.id],
+                 WHERE x.document_id = d.id AND x.signed_at IS NULL AND ab.substitute_id = ? AND ab.from_date <= ? AND ab.to_date >= ?))`,
+    // înlocuitorul unei persoane absente vede documentele pe care aceasta le are de semnat
+    params: [user.id, user.id, user.id, ...chain, user.id, localToday(), localToday()],
   };
 }
 const canEdit = (user, doc) => user.role === 'admin' || (user.role === 'editor' && doc.created_by === user.id);
@@ -112,8 +109,12 @@ function localDay(n) {
   d.setDate(d.getDate() + n);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
-// Avizarea este deschisă până la sfârșitul zilei-termen, inclusiv.
-const reviewOpen = (doc) => !!doc.review_until && doc.review_until >= localToday();
+// „Spre informare” este deschisă până la sfârșitul zilei-termen, inclusiv (fără termen: cât timp este activată).
+const informOpen = (doc) => !!doc.informare && (!doc.review_until || doc.review_until >= localToday());
+// Fișierele la care se poate contribui la informare: Word și Excel (versiunea încărcată este din aceeași familie).
+const INFORM_KINDS = { word: ['.doc', '.docx', '.odt', '.rtf'], excel: ['.xls', '.xlsx', '.ods', '.csv'] };
+const informKind = (name) => Object.keys(INFORM_KINDS).find((k) => INFORM_KINDS[k].includes(path.extname(String(name)).toLowerCase())) || null;
+const MAX_COMMENT = 256;
 
 // ---------- autentificare ----------
 // Încercările eșuate se numără pe (IP + utilizator) și pe IP; după prag urmează o pauză de 10 minute.
@@ -331,17 +332,28 @@ function readDoc(data, docId = null) {
     visibility,
     number: str(data.number, 60),
     description: str(data.description, 5000),
-    review_until: data.review_until && validDate(str(data.review_until, 10)) ? str(data.review_until, 10) : '',
+    // spre informare, cu termen opțional
+    informare: data.informare === true,
+    review_until: data.informare === true && data.review_until && validDate(str(data.review_until, 10)) ? str(data.review_until, 10) : '',
     sign_until: data.sign_until && validDate(str(data.sign_until, 10)) ? str(data.sign_until, 10) : '',
     tagIds: exists('tags', idList(data.tagIds)),
     unitIds: visibility === 'restricted' ? exists('units', idList(data.unitIds)) : [],
     userIds: visibility === 'restricted' ? exists('users', idList(data.userIds)) : [],
-    // semnatarii noi trebuie să aibă cont activ (altfel lanțul s-ar bloca); cei deja în lanț rămân
-    signerIds: idList(data.signerIds).filter((uid) => signerOk.get(uid, docId ?? 0, uid)),
+    signers: readSigners(data.signers, docId),
     removeFileIds: idList(data.removeFileIds),
-    // doar la adăugare: documentul intră în pachetul acestui document
-    link_with: idList([data.link_with])[0] || null,
   };
+}
+// Semnatarii fiecărui PDF, în ordinea semnării: { "f12": [id, …] } pentru un fișier existent, { "n0": [id, …] }
+// pentru al câtelea fișier încărcat acum. Semnatarii noi trebuie să aibă cont activ (altfel lanțul s-ar bloca);
+// cei deja în lanțurile documentului rămân chiar dacă între timp contul a fost dezactivat.
+function readSigners(v, docId) {
+  const out = {};
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return out;
+  for (const [k, ids] of Object.entries(v).slice(0, 60)) {
+    if (!/^[fn]\d{1,9}$/.test(k)) continue;
+    out[k] = idList(ids).slice(0, 50).filter((uid) => signerOk.get(uid, docId ?? 0, uid));
+  }
+  return out;
 }
 const signerOk = db.prepare(
   'SELECT 1 FROM users u WHERE u.id = ? AND (u.active = 1 OR EXISTS (SELECT 1 FROM document_signers s WHERE s.document_id = ? AND s.user_id = ?))'
@@ -411,24 +423,34 @@ async function discardUploads(req) {
   } catch {}
 }
 
-// Semnarea este în lanț: următorul la rând este primul semnatar (după poziție) care încă nu a semnat.
+// Fiecare PDF are lanțul lui: următorul la rând este primul semnatar (după poziție) care încă nu a semnat acel fișier.
+// Lanțurile fișierelor unui document merg în paralel; aceeași persoană poate fi în mai multe și semnează fiecare fișier.
 // Cine este absent azi (concediu, deplasare…) fără înlocuitor trece la finalul lanțului până se întoarce;
 // dacă au rămas doar persoane absente, rândul este tot al lor. Cine are înlocuitor își păstrează locul,
 // iar înlocuitorul semnează în locul lui (vezi actorOf).
 const ABSENT_NOW = `EXISTS (SELECT 1 FROM absences a WHERE a.user_id = s.user_id AND a.from_date <= ? AND a.to_date >= ?
   AND NOT EXISTS (SELECT 1 FROM users su WHERE su.id = a.substitute_id AND su.active = 1))`;
-// Cât timp semnarea este refuzată, nu este rândul nimănui.
-function currentSigner(docId) {
+// Cât timp semnarea unui fișier este refuzată, nu este rândul nimănui la acel fișier.
+function currentSigner(fileId) {
   const today = localToday();
   const r = db
     .prepare(
-      `SELECT s.user_id FROM document_signers s WHERE s.document_id = ? AND s.signed_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM documents d WHERE d.id = s.document_id AND d.refused_at IS NOT NULL)
+      `SELECT s.user_id FROM document_signers s JOIN document_files f ON f.id = s.file_id
+       WHERE s.file_id = ? AND s.signed_at IS NULL AND f.refused_at IS NULL
        ORDER BY ${ABSENT_NOW}, s.position, s.user_id LIMIT 1`
     )
-    .get(docId, today, today);
+    .get(fileId, today, today);
   return r ? r.user_id : null;
 }
+// Cine este la rând acum, la fiecare fișier al documentului: [{ fileId, userId }].
+function docTurns(docId) {
+  return db
+    .prepare('SELECT DISTINCT file_id FROM document_signers WHERE document_id = ? AND signed_at IS NULL AND file_id IS NOT NULL')
+    .all(docId)
+    .map((r) => ({ fileId: r.file_id, userId: currentSigner(r.file_id) }))
+    .filter((t) => t.userId);
+}
+const turnOf = (fileId) => ({ fileId, userId: currentSigner(fileId) });
 // absențele în curs azi, după utilizator (cu înlocuitorul, dacă are cont activ)
 const AWAY_SQL = `SELECT a.user_id, a.kind, a.to_date, su.id AS substitute_id, su.full_name AS substitute_name
   FROM absences a LEFT JOIN users su ON su.id = a.substitute_id AND su.active = 1
@@ -448,14 +470,21 @@ function actorOf(userId) {
 }
 const ABSENCE_KINDS = ['Concediu de odihnă', 'Concediu medical', 'Concediu de studii', 'Concediu fără plată', 'Deplasare', 'Instruire', 'Altele'];
 
-// Documentele la care persoana este acum la rând să semneze.
+// Fișierele la care persoana este acum la rând să semneze: [{ docId, fileId }].
 function signTurnsOf(userId) {
   return db
-    .prepare('SELECT document_id FROM document_signers WHERE user_id = ? AND signed_at IS NULL')
+    .prepare('SELECT document_id, file_id FROM document_signers WHERE user_id = ? AND signed_at IS NULL AND file_id IS NOT NULL')
     .all(userId)
-    .map((r) => r.document_id)
-    .filter((docId) => currentSigner(docId) === userId);
+    .filter((r) => currentSigner(r.file_id) === userId)
+    .map((r) => ({ docId: r.document_id, fileId: r.file_id }));
 }
+// Anunță, pentru fiecare document, cine este acum la rând la fișierele date (după o absență, un cont șters…).
+function notifyFiles(req, list) {
+  const byDoc = new Map();
+  for (const t of list) byDoc.set(t.docId, [...(byDoc.get(t.docId) || []), turnOf(t.fileId)]);
+  for (const [docId, turns] of byDoc) notifySigners(req, docId, turns).catch((e) => app.log.error(e));
+}
+const docCount = (list) => new Set(list.map((t) => t.docId)).size;
 
 function saveDocLinks(id, doc, saved) {
   db.prepare('DELETE FROM document_tags WHERE document_id = ?').run(id);
@@ -468,76 +497,82 @@ function saveDocLinks(id, doc, saved) {
   doc.tagIds.forEach((x) => t.run(id, x));
   doc.unitIds.forEach((x) => u.run(id, x));
   doc.userIds.forEach((x) => p.run(id, x));
-  saved.forEach((x) => f.run(id, x.name, x.stored, x.size));
-  // Ordinea din formular este ordinea semnării. Cine a semnat deja își păstrează semnătura
-  // și nu poate fi scos din lanț (altfel fișierul semnat ar rămâne fără autor).
-  const current = db.prepare('SELECT user_id, signed_at FROM document_signers WHERE document_id = ?').all(id);
-  const delSigner = db.prepare('DELETE FROM document_signers WHERE document_id = ? AND user_id = ?');
-  const addSigner = db.prepare('INSERT INTO document_signers (document_id, user_id, position) VALUES (?, ?, ?)');
-  const moveSigner = db.prepare('UPDATE document_signers SET position = ? WHERE document_id = ? AND user_id = ?');
-  const signed = current.filter((s) => s.signed_at).map((s) => s.user_id);
-  const order = [...signed.filter((x) => !doc.signerIds.includes(x)), ...doc.signerIds];
-  current.filter((s) => !order.includes(s.user_id)).forEach((s) => delSigner.run(id, s.user_id));
-  order.forEach((x, i) => (current.some((s) => s.user_id === x) ? moveSigner.run(i, id, x) : addSigner.run(id, x, i)));
+  const keys = new Map(); // „n0” (al câtelea fișier încărcat acum) -> id-ul lui
+  saved.forEach((x, i) => keys.set('n' + i, lastId(f.run(id, x.name, x.stored, x.size))));
+  saveChains(id, doc.signers, keys);
+  if (doc.informare && !originalsOf(id).some((x) => informKind(x.name))) {
+    throw fail(400, '„Spre informare” se aplică fișierelor Word sau Excel; documentul nu are niciunul.');
+  }
+}
+const originalsOf = (docId) => db.prepare('SELECT id, name, stored FROM document_files WHERE document_id = ? AND source_id IS NULL AND signed_by_name IS NULL ORDER BY id').all(docId);
+// Lanțul fiecărui PDF original. Ordinea din formular este ordinea semnării; cine a semnat deja își păstrează
+// semnătura și nu poate fi scos din lanț. Un fișier fără semnatari în formular rămâne fără lanț (în afara
+// semnăturilor existente). Doar PDF-urile (verificate și după conținut) pot primi semnatari noi.
+function saveChains(docId, signers, keys) {
+  const files = originalsOf(docId);
+  const byKey = new Map(files.map((x) => ['f' + x.id, x]));
+  for (const [k, fid] of keys) byKey.set(k, files.find((x) => x.id === fid));
+  const wanted = new Map();
+  for (const [k, ids] of Object.entries(signers || {})) {
+    const file = byKey.get(k);
+    if (!file) throw fail(400, 'Semnatarii indică un fișier care nu aparține documentului.');
+    wanted.set(file.id, [...new Set([...(wanted.get(file.id) || []), ...ids])]);
+  }
+  const sel = db.prepare('SELECT user_id, signed_at FROM document_signers WHERE file_id = ?');
+  const del = db.prepare('DELETE FROM document_signers WHERE file_id = ? AND user_id = ?');
+  const add = db.prepare('INSERT INTO document_signers (document_id, file_id, user_id, position) VALUES (?, ?, ?, ?)');
+  const move = db.prepare('UPDATE document_signers SET position = ? WHERE file_id = ? AND user_id = ?');
+  for (const file of files) {
+    const want = wanted.get(file.id) || [];
+    const current = sel.all(file.id);
+    if (want.some((x) => !current.some((c) => c.user_id === x))) {
+      if (!isPdf(file.name)) throw fail(400, `Se semnează doar fișierele PDF; „${file.name}” nu este PDF.`);
+      if (!contentMatches(path.join(UPLOAD_DIR, file.stored), 'application/pdf')) throw fail(400, `„${file.name}” nu este un fișier PDF valid.`);
+    }
+    const signed = current.filter((c) => c.signed_at).map((c) => c.user_id);
+    const order = [...signed.filter((x) => !want.includes(x)), ...want];
+    current.filter((c) => !order.includes(c.user_id)).forEach((c) => del.run(file.id, c.user_id));
+    order.forEach((x, i) => (current.some((c) => c.user_id === x) ? move.run(i, file.id, x) : add.run(docId, file.id, x, i)));
+  }
 }
 
+// Anunță persoanele aflate la rând: `turns` = [{ fileId, userId }]. Fiecare primește un singur e-mail pentru
+// document, cu fișierele pe care le are de semnat (și în locul cui, dacă este înlocuitor).
 // `req` rămâne în semnătură pentru apelanți; linkul din e-mail nu depinde de cererea curentă (vezi rememberOrigin).
-async function notifySigners(req, docId, userIds, opts) {
-  userIds = userIds.filter(Boolean);
-  if (!userIds.length) return null;
+async function notifySigners(req, docId, turns, opts) {
+  turns = (turns || []).filter((t) => t && t.userId);
+  if (!turns.length) return null;
   const doc = db.prepare('SELECT id, title, number, doc_date, sign_until FROM documents WHERE id = ?').get(docId);
+  if (!doc) return null;
   const q = db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1');
-  const users = userIds
-    .map((id) => {
-      const actor = actorOf(id);
+  const fileName = db.prepare('SELECT name FROM document_files WHERE id = ?');
+  const byActor = new Map();
+  for (const t of turns) {
+    const actor = actorOf(t.userId);
+    const e = byActor.get(actor) || { files: [], behalf: new Set() };
+    e.files.push((fileName.get(t.fileId) || {}).name || '');
+    if (actor !== t.userId) e.behalf.add((q.get(t.userId) || {}).full_name || '');
+    byActor.set(actor, e);
+  }
+  const users = [...byActor]
+    .map(([actor, e]) => {
       const u = q.get(actor);
-      return u && actor !== id ? { ...u, on_behalf: (q.get(id) || {}).full_name || '' } : u;
+      return u && { ...u, files: e.files.filter(Boolean), on_behalf: [...e.behalf].filter(Boolean).join(', ') };
     })
     .filter(Boolean);
   return mail.sendSignRequests(doc, users, seenOrigin, opts);
 }
 
-// --- pachete de documente legate ---
-// Documentele dintr-un pachet au același bundle_id (un număr propriu al pachetului). Fiecare
-// își păstrează propriii semnatari și propriul acces; legătura doar le arată împreună.
-// Documentul de care se leagă trebuie să fie vizibil și modificabil de utilizator.
-function bundleTarget(user, otherId) {
-  const o = accessibleDoc(user, otherId);
-  const row = o && db.prepare('SELECT id, title, created_by, bundle_id FROM documents WHERE id = ?').get(o.id);
-  if (!row || !canEdit(user, row)) throw fail(404, 'Documentul de care vreți să-l legați nu a fost găsit sau nu îl puteți modifica.');
-  return row;
-}
-// un pachet nou primește un număr nefolosit (nu id-ul unui document, care poate fi scos din pachet sau șters)
-function joinBundle(id, other) {
-  let bundle = other.bundle_id;
-  if (!bundle) {
-    bundle = db.prepare('SELECT COALESCE(MAX(bundle_id), 0) + 1 AS n FROM documents').get().n;
-    db.prepare('UPDATE documents SET bundle_id = ? WHERE id = ?').run(bundle, other.id);
-    other.bundle_id = bundle;
-  }
-  db.prepare('UPDATE documents SET bundle_id = ? WHERE id = ?').run(bundle, id);
-}
-// un pachet rămas cu un singur document nu mai este pachet
-function tidyBundle(bundle) {
-  if (!bundle) return;
-  const left = db.prepare('SELECT id FROM documents WHERE bundle_id = ?').all(bundle);
-  if (left.length === 1) db.prepare('UPDATE documents SET bundle_id = NULL WHERE id = ?').run(left[0].id);
-}
-
 // Creează / modifică un document deja validat (readDoc), cu fișierele deja scrise pe disc. Folosite de
-// formularul din pagină și de asistenții AI (src/mcp.js); verificarea drepturilor rămâne la apelant
-// (cu excepția documentului de care se leagă unul nou, verificat aici prin bundleTarget).
+// formularul din pagină și de asistenții AI (src/mcp.js); verificarea drepturilor rămâne la apelant.
 async function createDocument(req, doc, saved) {
   let id;
-  let other = null;
   try {
-    if (doc.link_with) other = bundleTarget(req.user, doc.link_with);
     id = tx(() => {
       const r = db
-        .prepare('INSERT INTO documents (title, number, doc_date, description, visibility, review_until, sign_until, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(doc.title, doc.number, doc.doc_date, doc.description, doc.visibility, doc.review_until, doc.sign_until, req.user.id);
+        .prepare('INSERT INTO documents (title, number, doc_date, description, visibility, informare, review_until, sign_until, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(doc.title, doc.number, doc.doc_date, doc.description, doc.visibility, doc.informare ? 1 : 0, doc.review_until, doc.sign_until, req.user.id);
       saveDocLinks(lastId(r), doc, saved);
-      if (other) joinBundle(lastId(r), other);
       return lastId(r);
     });
   } catch (e) {
@@ -545,27 +580,48 @@ async function createDocument(req, doc, saved) {
     throw e;
   }
   // după salvare fișierele aparțin documentului: o eroare la e-mail nu trebuie să le mai șteargă
-  audit(req, 'document adăugat', `#${id} ${doc.title}${other ? ` (legat de #${other.id} ${other.title})` : ''}`);
-  return { id, mail: await notifySigners(req, id, [currentSigner(id)]) };
+  audit(req, 'document adăugat', `#${id} ${doc.title}${chainSummary(id)}`);
+  return { id, mail: await notifySigners(req, id, docTurns(id)) };
+}
+// pentru jurnal: „; semnare: a.pdf (Ion, Maria), b.pdf (Elena)”
+function chainSummary(docId) {
+  const rows = db
+    .prepare('SELECT f.name, u.full_name FROM document_signers s JOIN document_files f ON f.id = s.file_id JOIN users u ON u.id = s.user_id WHERE s.document_id = ? ORDER BY f.id, s.position')
+    .all(docId);
+  const by = new Map();
+  for (const r of rows) by.set(r.name, [...(by.get(r.name) || []), r.full_name]);
+  return by.size ? '; semnare: ' + [...by].map(([n, p]) => `${n} (${p.join(', ')})`).join(', ') : '';
+}
+// fișierele de pe disc ale unui fișier original: el, versiunile anterioare, versiunile semnate și contribuțiile
+function storedOf(fileId) {
+  const f = db.prepare('SELECT stored FROM document_files WHERE id = ?').get(fileId);
+  return [
+    ...(f ? [f.stored] : []),
+    ...versionsStored(fileId),
+    ...db.prepare('SELECT stored FROM document_files WHERE source_id = ?').all(fileId).map((r) => r.stored),
+    ...db.prepare('SELECT stored FROM file_contributions WHERE file_id = ? AND stored IS NOT NULL').all(fileId).map((r) => r.stored),
+  ];
 }
 async function updateDocument(req, id, doc, saved) {
   const removed = [];
-  const turnBefore = currentSigner(id);
+  const before = new Map(docTurns(id).map((t) => [t.fileId, actorOf(t.userId)]));
   try {
     tx(() => {
       // un termen nou de semnare repornește reamintirile automate
       db.prepare(
-        "UPDATE documents SET title = ?, number = ?, doc_date = ?, description = ?, visibility = ?, review_until = ?, sign_reminded = CASE WHEN sign_until = ? THEN sign_reminded ELSE '' END, sign_until = ?, updated_at = datetime('now') WHERE id = ?"
-      ).run(doc.title, doc.number, doc.doc_date, doc.description, doc.visibility, doc.review_until, doc.sign_until, doc.sign_until, id);
-      // versiunile semnate fac parte din lanțul de semnare și nu pot fi eliminate la editare
-      const q = db.prepare('SELECT stored FROM document_files WHERE id = ? AND document_id = ? AND signed_by_name IS NULL');
-      const del = db.prepare('DELETE FROM document_files WHERE id = ? AND document_id = ?');
+        "UPDATE documents SET title = ?, number = ?, doc_date = ?, description = ?, visibility = ?, informare = ?, review_until = ?, sign_reminded = CASE WHEN sign_until = ? THEN sign_reminded ELSE '' END, sign_until = ?, updated_at = datetime('now') WHERE id = ?"
+      ).run(doc.title, doc.number, doc.doc_date, doc.description, doc.visibility, doc.informare ? 1 : 0, doc.review_until, doc.sign_until, doc.sign_until, id);
+      // un fișier semnat (chiar și de o singură persoană) nu se mai poate elimina: semnăturile ar dispărea
+      const q = db.prepare('SELECT name FROM document_files WHERE id = ? AND document_id = ? AND source_id IS NULL AND signed_by_name IS NULL');
       for (const fid of doc.removeFileIds) {
         const f = q.get(fid, id);
-        if (f) {
-          removed.push(f.stored, ...versionsStored(fid));
-          del.run(fid, id);
+        if (!f) continue;
+        if (db.prepare('SELECT 1 FROM document_signers WHERE file_id = ? AND signed_at IS NOT NULL').get(fid)) {
+          throw fail(400, `„${f.name}” a fost deja semnat și nu mai poate fi eliminat.`);
         }
+        removed.push(...storedOf(fid));
+        db.prepare('DELETE FROM document_files WHERE id = ?').run(fid);
+        delete doc.signers['f' + fid]; // lanțul lui dispare odată cu fișierul
       }
       saveDocLinks(id, doc, saved);
     });
@@ -574,10 +630,10 @@ async function updateDocument(req, id, doc, saved) {
     throw e;
   }
   removeStored(removed);
-  audit(req, 'document modificat', `#${id} ${doc.title}`);
-  // e-mail doar dacă s-a schimbat persoana care este acum la rând
-  const turn = currentSigner(id);
-  return { ok: true, mail: turn !== turnBefore ? await notifySigners(req, id, [turn]) : null };
+  audit(req, 'document modificat', `#${id} ${doc.title}${chainSummary(id)}`);
+  // e-mail doar pentru fișierele la care s-a schimbat persoana aflată la rând
+  const changed = docTurns(id).filter((t) => before.get(t.fileId) !== actorOf(t.userId));
+  return { ok: true, mail: changed.length ? await notifySigners(req, id, changed) : null };
 }
 
 // Grupează rândurile după document; elimină coloana document_id din fiecare rând.
@@ -596,8 +652,7 @@ function listDocuments(user, onlyId = null) {
   const acc = accessClause(user);
   const rows = db
     .prepare(
-      `SELECT d.id, d.title, d.number, d.doc_date, d.description, d.visibility, d.review_until, d.sign_until, d.bundle_id, d.created_by, d.created_at,
-              d.refused_at, d.refused_by, d.refused_by_name, d.refuse_reason,
+      `SELECT d.id, d.title, d.number, d.doc_date, d.description, d.visibility, d.informare, d.review_until, d.sign_until, d.created_by, d.created_at,
               a.full_name AS author,
               EXISTS (SELECT 1 FROM document_seen s WHERE s.document_id = d.id AND s.user_id = ?) AS seen,
               EXISTS (SELECT 1 FROM document_favorites f WHERE f.document_id = d.id AND f.user_id = ?) AS fav
@@ -613,7 +668,7 @@ function listDocuments(user, onlyId = null) {
   const args = onlyId ? [onlyId] : [];
   const signers = byDocument(
     db
-      .prepare(`SELECT s.document_id, s.user_id AS id, u.full_name AS name, u.active, s.signed_at, s.signed_by_name FROM document_signers s JOIN users u ON u.id = s.user_id${only('s.document_id')} ORDER BY s.position, s.user_id`)
+      .prepare(`SELECT s.document_id, s.file_id, s.user_id AS id, u.full_name AS name, u.active, s.signed_at, s.signed_by_name FROM document_signers s JOIN users u ON u.id = s.user_id${only('s.document_id')} ORDER BY s.file_id, s.position, s.user_id`)
       .all(...args),
     (r) => ({ ...r, active: !!r.active, absent: away.get(r.id) || null })
   );
@@ -621,35 +676,67 @@ function listDocuments(user, onlyId = null) {
   const units = byDocument(db.prepare(`SELECT document_id, unit_id FROM document_units${only('document_id')}`).all(...args), (r) => r.unit_id);
   const users = byDocument(db.prepare(`SELECT document_id, user_id FROM document_users${only('document_id')}`).all(...args), (r) => r.user_id);
   const files = byDocument(
-    db.prepare(`SELECT document_id, id, name, size, signed_by, signed_by_name, created_at, version, edited_by_name, edited_at FROM document_files${only('document_id')} ORDER BY id`).all(...args)
+    db
+      .prepare(
+        `SELECT document_id, id, name, size, signed_by, signed_by_name, source_id, created_at, version, edited_by_name, edited_at, refused_at, refused_by, refused_by_name, refuse_reason
+         FROM document_files${only('document_id')} ORDER BY id`
+      )
+      .all(...args)
+  );
+  const contributions = byDocument(
+    db.prepare(`SELECT document_id, id, file_id, user_id, user_name, name, size, comment, created_at FROM file_contributions${only('document_id')} ORDER BY id`).all(...args)
   );
   // absent fără înlocuitor: nu este așteptat (trece la final)
   const skipped = (s) => s.absent && !s.absent.substitute_id;
-  return rows.map(({ seen, fav, refused_at, refused_by, refused_by_name, refuse_reason, ...d }) => {
+  return rows.map(({ seen, fav, ...d }) => {
     const sig = signers.get(d.id) || [];
-    const mine = sig.find((s) => s.id === user.id);
-    // semnarea refuzată: lanțul stă până când autorul repune documentul în circulație
-    const turn = refused_at ? null : sig.find((s) => !s.signed_at && !skipped(s)) || sig.find((s) => !s.signed_at);
-    const actor = turn ? (turn.absent && turn.absent.substitute_id) || turn.id : null;
+    const all = files.get(d.id) || [];
+    const contribs = contributions.get(d.id) || [];
+    // fișierele originale, fiecare cu lanțul lui, ultima versiune semnată și contribuțiile de la informare
+    const originals = all
+      .filter((f) => !f.source_id && !f.signed_by_name)
+      .map(({ refused_at, refused_by, refused_by_name, refuse_reason, source_id, signed_by, signed_by_name, ...f }) => {
+        const chain = sig.filter((s) => s.file_id === f.id).map(({ file_id, ...s }) => s);
+        // semnarea refuzată: lanțul fișierului stă până când autorul îl repune în circulație
+        const turn = refused_at ? null : chain.find((s) => !s.signed_at && !skipped(s)) || chain.find((s) => !s.signed_at);
+        const actor = turn ? (turn.absent && turn.absent.substitute_id) || turn.id : null;
+        const mine = chain.find((s) => s.id === user.id);
+        const versions = all.filter((v) => v.source_id === f.id);
+        const last = versions[versions.length - 1];
+        return {
+          ...f,
+          pdf: isPdf(f.name),
+          kind: informKind(f.name),
+          signers: chain,
+          signTurn: turn ? turn.id : null,
+          // cine semnează acum: semnatarul aflat la rând sau înlocuitorul lui
+          signActor: actor,
+          // 'pending' = este rândul meu (sau semnez ca înlocuitor); 'waiting' = aștept să semneze cei dinaintea mea
+          mySign: actor === user.id ? 'pending' : mine ? (mine.signed_at ? 'signed' : 'waiting') : null,
+          refusal: refused_at ? { at: refused_at, by: refused_by, name: refused_by_name || '', reason: refuse_reason } : null,
+          signed: last ? { id: last.id, name: last.name, size: last.size, signed_by_name: last.signed_by_name, created_at: last.created_at } : null,
+          contributions: contribs.filter((c) => c.file_id === f.id).map(({ file_id, ...c }) => c),
+        };
+      });
+    const states = originals.map((f) => f.mySign);
     return {
       ...d,
+      informare: !!d.informare,
       fav: !!fav,
+      // toate semnăturile cerute, din toate fișierele (pentru totaluri); detaliile sunt pe fiecare fișier
       signers: sig,
-      signTurn: turn ? turn.id : null,
-      // cine semnează acum: semnatarul aflat la rând sau înlocuitorul lui
-      signActor: actor,
-      // 'pending' = este rândul meu (sau semnez ca înlocuitor); 'waiting' = aștept să semneze cei dinaintea mea
-      mySign: actor === user.id ? 'pending' : mine ? (mine.signed_at ? 'signed' : 'waiting') : null,
+      mySign: states.includes('pending') ? 'pending' : states.includes('waiting') ? 'waiting' : states.includes('signed') ? 'signed' : null,
+      signActors: [...new Set(originals.map((f) => f.signActor).filter(Boolean))],
+      refused: originals.filter((f) => f.refusal).length,
       canDelete: canDelete(user, d, sig),
-      refusal: refused_at ? { at: refused_at, by: refused_by, name: refused_by_name || '', reason: refuse_reason } : null,
       // „nevăzut” = document al altcuiva, apărut după crearea contului și încă nedeschis
       unseen: !seen && d.created_by !== user.id && d.created_at >= user.created_at,
       tagIds: tags.get(d.id) || [],
       unitIds: units.get(d.id) || [],
       userIds: users.get(d.id) || [],
-      files: files.get(d.id) || [],
+      files: originals,
       canEdit: canEdit(user, d),
-      reviewOpen: reviewOpen(d),
+      informOpen: informOpen(d),
     };
   });
 }
@@ -733,9 +820,7 @@ app.addHook('onRequest', async (req) => {
 // connect-src permite, în plus, doar puntea locală FleetView (tava), prin care se face semnarea
 // cu tokenul: browserul nu mai contactează MoldSign direct, ci agentul FleetView de pe calculator.
 const SIGN_BRIDGE_ORIGIN = 'http://127.0.0.1:48625';
-// Când editorul de documente este configurat, scriptul și cadrul (iframe) lui vin de pe serverul ONLYOFFICE.
-const csp = (o = office.officeOrigin()) =>
-  `default-src 'self'; script-src 'self' 'unsafe-eval'${o ? ' ' + o : ''}; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${SIGN_BRIDGE_ORIGIN}; frame-src ${o || "'none'"}; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
+const CSP = `default-src 'self'; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self' ${SIGN_BRIDGE_ORIGIN}; frame-src 'none'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`;
 app.addHook('onSend', async (req, reply) => {
   reply.header('X-Content-Type-Options', 'nosniff');
   reply.header('X-Frame-Options', 'DENY');
@@ -746,7 +831,7 @@ app.addHook('onSend', async (req, reply) => {
   if (isHttps(req)) reply.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
   if (req.url.startsWith('/api/')) reply.header('Cache-Control', 'no-store');
   // fișierele descărcate nu primesc CSP-ul aplicației: vizualizatorul PDF al browserului are nevoie de propriile resurse
-  if (!req.url.startsWith('/api/files/')) reply.header('Content-Security-Policy', csp());
+  if (!req.url.startsWith('/api/files/')) reply.header('Content-Security-Policy', CSP);
 });
 
 app.setErrorHandler((err, req, reply) => {
@@ -797,7 +882,7 @@ app.register(async (app) => {
     return { ok: true };
   });
 
-  app.get('/api/me', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => ({ ...req.user, mailEnabled: mail.enabled(), office: office.enabled() }));
+  app.get('/api/me', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => ({ ...req.user, mailEnabled: mail.enabled() }));
 
   app.post('/api/password', { preHandler: requireUser, config: { allowMustChange: true } }, async (req) => {
     // o sesiune lăsată deschisă nu trebuie să permită ghicirea parolei la nesfârșit
@@ -825,7 +910,7 @@ app.register(async (app) => {
   // --- jetoane de acces pentru asistenții AI (MCP) ---
   // Fiecare utilizator își gestionează propriile jetoane; administratorul le vede pe toate și le poate revoca.
   const tokenCols = 't.id, t.name, t.can_write, t.created_at, t.expires_at, t.last_used_at';
-  const mcpUrl = (req) => `${office.trimUrl(mail.getSettings().app_url || `${req.protocol}://${req.host}`)}/api/mcp`;
+  const mcpUrl = (req) => `${String(mail.getSettings().app_url || `${req.protocol}://${req.host}`).replace(/\/+$/, '')}/api/mcp`;
   app.get('/api/tokens', { preHandler: requireUser }, async (req) => ({
     enabled: mcpEnabled(),
     url: mcpUrl(req),
@@ -884,10 +969,12 @@ app.register(async (app) => {
   // --- absențe (admin) ---
   // Când o absență începe azi sau se anulează, rândul la semnare se poate muta: anunțăm noul semnatar.
   function signTurnsAround(userId, change) {
-    const docs = db.prepare('SELECT document_id FROM document_signers WHERE user_id = ? AND signed_at IS NULL').all(userId).map((r) => r.document_id);
-    const before = new Map(docs.map((d) => [d, actorOf(currentSigner(d))]));
+    const files = db
+      .prepare('SELECT DISTINCT document_id, file_id FROM document_signers WHERE user_id = ? AND signed_at IS NULL AND file_id IS NOT NULL')
+      .all(userId);
+    const before = new Map(files.map((r) => [r.file_id, actorOf(currentSigner(r.file_id))]));
     change();
-    return docs.filter((d) => actorOf(currentSigner(d)) !== before.get(d));
+    return files.filter((r) => actorOf(currentSigner(r.file_id)) !== before.get(r.file_id)).map((r) => ({ docId: r.document_id, fileId: r.file_id }));
   }
   function absenceLabel(a) {
     const name = (id) => (db.prepare('SELECT full_name FROM users WHERE id = ?').get(id) || { full_name: '#' + id }).full_name;
@@ -917,8 +1004,8 @@ app.register(async (app) => {
       );
     });
     audit(req, 'absență adăugată', absenceLabel({ user_id: userId, kind, from_date: from, to_date: to, substitute_id: sub }));
-    for (const docId of moved) notifySigners(req, docId, [currentSigner(docId)]).catch((e) => req.log.error(e));
-    return { id, movedDocs: moved.length };
+    notifyFiles(req, moved);
+    return { id, movedDocs: docCount(moved) };
   });
   app.delete('/api/absences/:id', { preHandler: requireAdmin }, async (req) => {
     const id = paramId(req);
@@ -926,8 +1013,8 @@ app.register(async (app) => {
     if (!old) throw fail(404, 'Absența nu a fost găsită.');
     const moved = signTurnsAround(old.user_id, () => db.prepare('DELETE FROM absences WHERE id = ?').run(id));
     audit(req, 'absență anulată', absenceLabel(old));
-    for (const docId of moved) notifySigners(req, docId, [currentSigner(docId)]).catch((e) => req.log.error(e));
-    return { ok: true, movedDocs: moved.length };
+    notifyFiles(req, moved);
+    return { ok: true, movedDocs: docCount(moved) };
   });
 
   app.post('/api/units', { preHandler: requireAdmin }, async (req) => {
@@ -1101,7 +1188,7 @@ app.register(async (app) => {
       }
     });
     audit(req, 'utilizator modificat', `${u.username} (${u.role}${u.active ? '' : ', dezactivat'}${password ? ', parolă resetată' : ''})`);
-    return { ok: true, blockedDocs: turns.length };
+    return { ok: true, blockedDocs: docCount(turns) };
   });
   app.delete('/api/users/:id', { preHandler: requireAdmin }, async (req) => {
     const id = paramId(req);
@@ -1116,8 +1203,8 @@ app.register(async (app) => {
     const turns = signTurnsOf(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
     audit(req, 'utilizator șters', old.username);
-    // documentele la care era rândul acestei persoane trec la următorul semnatar, care trebuie anunțat
-    for (const docId of turns) notifySigners(req, docId, [currentSigner(docId)]).catch((e) => req.log.error(e));
+    // fișierele la care era rândul acestei persoane trec la următorul semnatar, care trebuie anunțat
+    notifyFiles(req, turns);
     return { ok: true };
   });
 
@@ -1234,35 +1321,6 @@ app.register(async (app) => {
     else db.prepare('INSERT OR IGNORE INTO document_favorites (user_id, document_id) VALUES (?, ?)').run(req.user.id, doc.id);
     return { ok: true };
   });
-  // legarea unui document existent de altul (intră în pachetul acestuia) și scoaterea din pachet
-  app.post('/api/documents/:id/link', { preHandler: requireEditor }, async (req) => {
-    const id = paramId(req);
-    const me = accessibleDoc(req.user, id) && db.prepare('SELECT id, title, created_by, bundle_id FROM documents WHERE id = ?').get(id);
-    if (!me || !canEdit(req.user, me)) throw fail(404, 'Documentul nu a fost găsit sau nu îl puteți modifica.');
-    const otherId = idList([(req.body || {}).other])[0];
-    if (!otherId || otherId === id) throw fail(400, 'Alegeți documentul de care să fie legat.');
-    const other = bundleTarget(req.user, otherId);
-    if (me.bundle_id && me.bundle_id === other.bundle_id) return { ok: true };
-    tx(() => {
-      joinBundle(id, other);
-      // dacă documentul era deja într-un pachet, cele două pachete se unesc (nimic nu rămâne pe dinafară)
-      if (me.bundle_id) db.prepare('UPDATE documents SET bundle_id = ? WHERE bundle_id = ?').run(other.bundle_id, me.bundle_id);
-    });
-    audit(req, 'documente legate', `#${id} ${me.title} → #${other.id} ${other.title}`);
-    return { ok: true };
-  });
-  app.delete('/api/documents/:id/link', { preHandler: requireEditor }, async (req) => {
-    const id = paramId(req);
-    const me = accessibleDoc(req.user, id) && db.prepare('SELECT id, title, created_by, bundle_id FROM documents WHERE id = ?').get(id);
-    if (!me || !canEdit(req.user, me)) throw fail(404, 'Documentul nu a fost găsit sau nu îl puteți modifica.');
-    if (!me.bundle_id) return { ok: true };
-    tx(() => {
-      db.prepare('UPDATE documents SET bundle_id = NULL WHERE id = ?').run(id);
-      tidyBundle(me.bundle_id);
-    });
-    audit(req, 'document scos din pachet', `#${id} ${me.title}`);
-    return { ok: true };
-  });
   app.post('/api/documents/seen-many', { preHandler: requireUser }, async (req) => {
     let n = 0;
     for (const id of idList((req.body || {}).ids)) {
@@ -1333,149 +1391,238 @@ app.register(async (app) => {
     user: { username: req.signUser.username, name: req.signUser.full_name },
   }));
 
-  // Semnatarul aflat la rând încarcă versiunea semnată digital; ea devine versiunea pe care o semnează următorul.
-  app.post('/api/documents/:id/sign', { preHandler: requireUser }, async (req) => {
-    const id = paramId(req);
-    const doc = db.prepare('SELECT id, title FROM documents WHERE id = ?').get(id);
+  // --- semnarea unui PDF ---
+  // Fișierul original (nu o versiune semnată) și documentul lui.
+  const originalFile = db.prepare(
+    `SELECT f.id, f.name, f.stored, f.document_id, f.refused_at, d.title, d.number, d.doc_date, d.created_by
+     FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ? AND f.source_id IS NULL AND f.signed_by_name IS NULL`
+  );
+  const behalfOf = (turn, user) =>
+    turn === user.id ? '' : ` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
+
+  // Semnatarul aflat la rând (sau înlocuitorul lui) încarcă PDF-ul semnat digital; acesta devine versiunea pe care
+  // o semnează următorul din lanțul fișierului. Celelalte fișiere ale documentului nu sunt atinse.
+  app.post('/api/files/:id/sign', { preHandler: requireUser }, async (req) => {
+    const fileId = paramId(req);
+    const f = originalFile.get(fileId);
     // verificăm înainte de a scrie ceva pe disc: doar persoana aflată la rând (sau înlocuitorul ei) poate încărca
-    const turn = currentSigner(id);
-    if (!doc || !turn || actorOf(turn) !== req.user.id) {
+    const turn = f && currentSigner(fileId);
+    if (!turn || actorOf(turn) !== req.user.id) {
       await discardUploads(req);
-      throw fail(403, 'Nu este rândul dvs. să semnați acest document.');
+      throw fail(403, 'Nu este rândul dvs. să semnați acest fișier.');
     }
     const { data, saved } = await readUploads(req);
-    const stored = saved.map((f) => f.stored);
     const viaMoldSign = data?.method === 'moldsign';
     try {
-      if (!saved.length) throw fail(400, 'Încărcați documentul semnat.');
-      // Un PDF trebuie să conțină cel puțin o semnătură, iar niciuna nu poate fi deteriorată sau
-      // aplicată pe alt conținut. Încrederea în certificat nu blochează încărcarea; se vede la verificare.
-      for (const f of saved.filter((x) => isPdf(x.name))) {
-        const sigs = pdfsig.verifyPdf(await fs.promises.readFile(path.join(UPLOAD_DIR, f.stored)), DATA_DIR);
-        if (!sigs.length) throw fail(400, `„${f.name}” nu conține nicio semnătură electronică.`);
-        if (sigs.some((s) => s.status === 'invalid')) throw fail(400, `„${f.name}” conține o semnătură nevalidă: ${sigs.find((s) => s.status === 'invalid').problems[0]}`);
+      if (saved.length !== 1) throw fail(400, saved.length ? 'Încărcați un singur fișier: versiunea semnată a acestui PDF.' : 'Încărcați fișierul semnat.');
+      const up = saved[0];
+      const file = path.join(UPLOAD_DIR, up.stored);
+      // Un PDF trebuie să conțină cel puțin o semnătură, iar niciuna nu poate fi deteriorată sau aplicată pe alt
+      // conținut. Încrederea în certificat nu blochează încărcarea; se vede la verificare. (Fișierele vechi,
+      // ne-PDF, cu lanț dinainte de versiunea 2.0, se pot doar încărca, fără verificare.)
+      if (isPdf(f.name)) {
+        if (!isPdf(up.name) || !contentMatches(file, 'application/pdf')) throw fail(400, 'Versiunea semnată trebuie să fie tot un fișier PDF.');
+        const sigs = pdfsig.verifyPdf(await fs.promises.readFile(file), DATA_DIR);
+        if (!sigs.length) throw fail(400, `„${up.name}” nu conține nicio semnătură electronică.`);
+        const bad = sigs.find((x) => x.status === 'invalid');
+        if (bad) throw fail(400, `„${up.name}” conține o semnătură nevalidă: ${bad.problems[0]}`);
       }
-      // Celelalte formate nu se pot verifica pe server; pentru toate refuzăm un fișier identic cu unul
-      // deja existent (adică documentul descărcat și încărcat înapoi fără a fi semnat).
-      const known = new Set();
-      for (const f of db.prepare('SELECT stored FROM document_files WHERE document_id = ?').all(id)) known.add(await fileHash(f.stored).catch(() => ''));
-      for (const f of saved) {
-        if (known.has(await fileHash(f.stored))) throw fail(400, `„${f.name}” este identic cu un fișier deja existent. Încărcați versiunea semnată de dvs.`);
+      // un fișier identic cu originalul sau cu versiunea semnată = descărcat și încărcat înapoi fără a fi semnat
+      const hash = await fileHash(up.stored);
+      for (const x of db.prepare('SELECT stored FROM document_files WHERE id = ? OR source_id = ?').all(fileId, fileId)) {
+        if ((await fileHash(x.stored).catch(() => '')) === hash) throw fail(400, `„${up.name}” este identic cu versiunea existentă. Încărcați versiunea semnată de dvs.`);
       }
       let replaced = [];
       tx(() => {
         // lanțul poate fi modificat de autor cât timp fișierul se încarcă: verificăm din nou, atomic
-        if (currentSigner(id) !== turn || actorOf(turn) !== req.user.id) throw fail(403, 'Ordinea semnării s-a schimbat între timp; nu mai este rândul dvs.');
-        // Se păstrează doar originalele și ultima versiune semnată: noua versiune conține deja
-        // semnăturile anterioare, deci versiunile semnate intermediare se elimină.
-        replaced = db.prepare('SELECT stored FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').all(id).map((f) => f.stored);
-        db.prepare('DELETE FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').run(id);
-        const ins =db.prepare("INSERT INTO document_files (document_id, name, stored, size, signed_by, signed_by_name, created_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'))");
-        saved.forEach((f) => ins.run(id, f.name, f.stored, f.size, req.user.id, req.user.full_name));
+        if (currentSigner(fileId) !== turn || actorOf(turn) !== req.user.id) throw fail(403, 'Ordinea semnării s-a schimbat între timp; nu mai este rândul dvs.');
+        // se păstrează doar ultima versiune semnată: ea conține deja semnăturile anterioare
+        replaced = db.prepare('SELECT stored FROM document_files WHERE source_id = ?').all(fileId).map((x) => x.stored);
+        db.prepare('DELETE FROM document_files WHERE source_id = ?').run(fileId);
+        db.prepare(
+          "INSERT INTO document_files (document_id, name, stored, size, signed_by, signed_by_name, source_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, datetime('now'))"
+        ).run(f.document_id, up.name, up.stored, up.size, req.user.id, req.user.full_name, fileId);
         const r = db
-          .prepare("UPDATE document_signers SET signed_at = datetime('now'), signed_by_name = ? WHERE document_id = ? AND user_id = ? AND signed_at IS NULL")
-          .run(turn === req.user.id ? null : req.user.full_name, id, turn);
-        if (!r.changes) throw fail(403, 'Nu este rândul dvs. să semnați acest document.');
-        markSeen(req.user.id, id);
+          .prepare("UPDATE document_signers SET signed_at = datetime('now'), signed_by_name = ? WHERE file_id = ? AND user_id = ? AND signed_at IS NULL")
+          .run(turn === req.user.id ? null : req.user.full_name, fileId, turn);
+        if (!r.changes) throw fail(403, 'Nu este rândul dvs. să semnați acest fișier.');
+        db.prepare("UPDATE documents SET updated_at = datetime('now') WHERE id = ?").run(f.document_id);
+        markSeen(req.user.id, f.document_id);
       });
       removeStored(replaced);
-      const behalf = turn === req.user.id ? '' : ` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
-      audit(req, 'document semnat', `#${id} ${doc.title}${viaMoldSign ? ' (MoldSign)' : ''}${behalf}: ${saved.map((f) => f.name).join(', ')}`);
+      audit(req, 'document semnat', `#${f.document_id} ${f.title}: ${f.name}${viaMoldSign ? ' (MoldSign)' : ''}${behalfOf(turn, req.user)}`);
     } catch (e) {
-      removeStored(stored);
+      removeStored(saved.map((x) => x.stored));
       throw e;
     }
-    return { ok: true, mail: await notifySigners(req, id, [currentSigner(id)]) };
+    return { ok: true, mail: await notifySigners(req, f.document_id, [turnOf(fileId)]) };
   });
-  // Semnatarul aflat la rând (sau înlocuitorul lui) refuză semnarea, cu o explicație. Toate semnăturile
-  // existente se anulează (versiunea semnată se elimină), documentul este retras până când autorul îl repune
-  // în circulație, iar autorul este anunțat prin e-mail și în Notificări.
-  app.post('/api/documents/:id/refuse', { preHandler: requireUser }, async (req) => {
-    const id = paramId(req);
-    const doc = db.prepare('SELECT id, title, number, doc_date, created_by FROM documents WHERE id = ?').get(id);
-    const turn = doc && currentSigner(id);
-    if (!turn || actorOf(turn) !== req.user.id) throw fail(403, 'Nu este rândul dvs. să semnați acest document.');
+  // Semnatarul aflat la rând (sau înlocuitorul lui) refuză semnarea unui PDF, cu o explicație. Semnăturile acelui
+  // fișier se anulează (versiunea lui semnată se elimină), lanțul lui stă până când autorul îl repune în circulație,
+  // iar autorul este anunțat. Celelalte fișiere ale documentului își continuă semnarea.
+  app.post('/api/files/:id/refuse', { preHandler: requireUser }, async (req) => {
+    const fileId = paramId(req);
+    const f = originalFile.get(fileId);
+    const turn = f && currentSigner(fileId);
+    if (!turn || actorOf(turn) !== req.user.id) throw fail(403, 'Nu este rândul dvs. să semnați acest fișier.');
     const reason = str((req.body || {}).reason, 2000);
     if (reason.length < 5) throw fail(400, 'Explicați motivul refuzului (cel puțin câteva cuvinte).');
     if ((req.body || {}).confirm !== true) throw fail(400, 'Confirmați refuzul.');
     let removed = [];
     let canceled = [];
     tx(() => {
-      if (currentSigner(id) !== turn || actorOf(turn) !== req.user.id) throw fail(403, 'Ordinea semnării s-a schimbat între timp; nu mai este rândul dvs.');
+      if (currentSigner(fileId) !== turn || actorOf(turn) !== req.user.id) throw fail(403, 'Ordinea semnării s-a schimbat între timp; nu mai este rândul dvs.');
       canceled = db
-        .prepare('SELECT u.full_name FROM document_signers s JOIN users u ON u.id = s.user_id WHERE s.document_id = ? AND s.signed_at IS NOT NULL ORDER BY s.position')
-        .all(id)
+        .prepare('SELECT u.full_name FROM document_signers s JOIN users u ON u.id = s.user_id WHERE s.file_id = ? AND s.signed_at IS NOT NULL ORDER BY s.position')
+        .all(fileId)
         .map((r) => r.full_name);
-      removed = db.prepare('SELECT id, stored FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').all(id);
-      removed = removed.flatMap((f) => [f.stored, ...versionsStored(f.id)]);
-      db.prepare('DELETE FROM document_files WHERE document_id = ? AND signed_by_name IS NOT NULL').run(id);
-      db.prepare('UPDATE document_signers SET signed_at = NULL, signed_by_name = NULL WHERE document_id = ?').run(id);
-      db.prepare(
-        "UPDATE documents SET refused_at = datetime('now'), refused_by = ?, refused_by_name = ?, refuse_reason = ?, sign_reminded = '', updated_at = datetime('now') WHERE id = ?"
-      ).run(req.user.id, req.user.full_name, reason, id);
-      markSeen(req.user.id, id);
+      removed = db.prepare('SELECT stored FROM document_files WHERE source_id = ?').all(fileId).map((x) => x.stored);
+      db.prepare('DELETE FROM document_files WHERE source_id = ?').run(fileId);
+      db.prepare('UPDATE document_signers SET signed_at = NULL, signed_by_name = NULL WHERE file_id = ?').run(fileId);
+      db.prepare("UPDATE document_files SET refused_at = datetime('now'), refused_by = ?, refused_by_name = ?, refuse_reason = ? WHERE id = ?").run(
+        req.user.id, req.user.full_name, reason, fileId
+      );
+      db.prepare("UPDATE documents SET updated_at = datetime('now') WHERE id = ?").run(f.document_id);
+      markSeen(req.user.id, f.document_id);
     });
     removeStored(removed);
-    const behalf = turn === req.user.id ? '' : ` în locul: ${(db.prepare('SELECT full_name FROM users WHERE id = ?').get(turn) || {}).full_name || '#' + turn}`;
-    audit(req, 'semnare refuzată', `#${id} ${doc.title}${behalf}; semnături anulate: ${canceled.length ? canceled.join(', ') : 'niciuna'}; motiv: ${reason}`);
-    const author = doc.created_by && db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1').get(doc.created_by);
-    const m = author && author.full_name ? await mail.sendRefusal(doc, author, { name: req.user.full_name, reason, canceled }, seenOrigin) : null;
+    audit(
+      req,
+      'semnare refuzată',
+      `#${f.document_id} ${f.title}: ${f.name}${behalfOf(turn, req.user)}; semnături anulate: ${canceled.length ? canceled.join(', ') : 'niciuna'}; motiv: ${reason}`
+    );
+    const author = f.created_by && db.prepare('SELECT full_name, email FROM users WHERE id = ? AND active = 1').get(f.created_by);
+    const m = author && author.full_name ? await mail.sendRefusal(f, author, { name: req.user.full_name, reason, canceled, file: f.name }, seenOrigin) : null;
     return { ok: true, canceled: canceled.length, mail: m };
   });
-  // Autorul (sau un administrator) repune în circulație un document refuzat: opțional cu un fișier nou,
-  // care înlocuiește fișierele originale. Semnarea reîncepe de la primul semnatar.
-  app.post('/api/documents/:id/resume', { preHandler: requireEditor }, async (req) => {
-    const id = paramId(req);
-    const doc = db.prepare('SELECT id, title, created_by, refused_at FROM documents WHERE id = ?').get(id);
+  // Autorul (sau un administrator) repune în circulație un PDF refuzat: opțional cu o versiune nouă, care înlocuiește
+  // originalul. Semnarea fișierului reîncepe de la primul semnatar din lanțul lui.
+  app.post('/api/files/:id/resume', { preHandler: requireEditor }, async (req) => {
+    const fileId = paramId(req);
+    const f = originalFile.get(fileId);
     const multipart = req.isMultipart();
-    if (!doc || !canEdit(req.user, doc) || !doc.refused_at) {
+    if (!f || !canEdit(req.user, f) || !f.refused_at) {
       if (multipart) await discardUploads(req);
-      throw fail(404, 'Documentul nu a fost găsit, nu îl puteți modifica sau semnarea lui nu a fost refuzată.');
+      throw fail(404, 'Fișierul nu a fost găsit, nu îl puteți modifica sau semnarea lui nu a fost refuzată.');
     }
     const saved = multipart ? (await readUploads(req)).saved : [];
+    const up = saved[0];
     const removed = [];
     try {
-      if (multipart && !saved.length) throw fail(400, 'Alegeți fișierul nou.');
+      if (multipart && saved.length !== 1) throw fail(400, 'Alegeți un singur fișier: noua versiune a PDF-ului.');
+      if (up && (!isPdf(up.name) || !contentMatches(path.join(UPLOAD_DIR, up.stored), 'application/pdf'))) throw fail(400, 'Noua versiune trebuie să fie un fișier PDF.');
       tx(() => {
-        if (!db.prepare('SELECT 1 FROM documents WHERE id = ? AND refused_at IS NOT NULL').get(id)) throw fail(409, 'Documentul a fost deja repus în circulație.');
-        if (saved.length) {
-          // versiunea nouă înlocuiește fișierele originale (cele semnate au fost deja eliminate la refuz)
-          for (const f of db.prepare('SELECT id, stored FROM document_files WHERE document_id = ?').all(id)) removed.push(f.stored, ...versionsStored(f.id));
-          db.prepare('DELETE FROM document_files WHERE document_id = ?').run(id);
-          const ins = db.prepare("INSERT INTO document_files (document_id, name, stored, size, created_at) VALUES (?, ?, ?, ?, datetime('now'))");
-          saved.forEach((f) => ins.run(id, f.name, f.stored, f.size));
+        if (!db.prepare('SELECT 1 FROM document_files WHERE id = ? AND refused_at IS NOT NULL').get(fileId)) throw fail(409, 'Fișierul a fost deja repus în circulație.');
+        if (up) {
+          // versiunea nouă înlocuiește originalul (versiunea semnată a fost eliminată la refuz)
+          removed.push(f.stored, ...versionsStored(fileId));
+          db.prepare('DELETE FROM file_versions WHERE file_id = ?').run(fileId);
+          db.prepare("UPDATE document_files SET name = ?, stored = ?, size = ?, created_at = datetime('now'), version = 1, edited_by_name = NULL, edited_at = NULL WHERE id = ?").run(
+            up.name, up.stored, up.size, fileId
+          );
           // o versiune nouă apare din nou ca „nevăzută” pentru ceilalți
-          db.prepare('DELETE FROM document_seen WHERE document_id = ? AND user_id <> ?').run(id, req.user.id);
+          db.prepare('DELETE FROM document_seen WHERE document_id = ? AND user_id <> ?').run(f.document_id, req.user.id);
         }
-        db.prepare("UPDATE documents SET refused_at = NULL, refused_by = NULL, refused_by_name = NULL, refuse_reason = '', updated_at = datetime('now') WHERE id = ?").run(id);
+        db.prepare("UPDATE document_files SET refused_at = NULL, refused_by = NULL, refused_by_name = NULL, refuse_reason = '' WHERE id = ?").run(fileId);
+        db.prepare("UPDATE documents SET updated_at = datetime('now'), sign_reminded = '' WHERE id = ?").run(f.document_id);
       });
     } catch (e) {
-      removeStored(saved.map((f) => f.stored));
+      removeStored(saved.map((x) => x.stored));
       throw e;
     }
     removeStored(removed);
-    audit(req, 'document repus în circulație', `#${id} ${doc.title}${saved.length ? ': versiune nouă ' + saved.map((f) => f.name).join(', ') : ' (fără modificări)'}`);
-    return { ok: true, mail: await notifySigners(req, id, [currentSigner(id)]) };
+    audit(req, 'fișier repus în circulație', `#${f.document_id} ${f.title}: ${f.name}${up ? ' → versiune nouă ' + up.name : ' (fără modificări)'}`);
+    return { ok: true, mail: await notifySigners(req, f.document_id, [turnOf(fileId)]) };
   });
   app.post('/api/documents/:id/remind', { preHandler: requireEditor }, async (req) => {
     const id = paramId(req);
-    const old = db.prepare('SELECT id, created_by, refused_at FROM documents WHERE id = ?').get(id);
+    const old = db.prepare('SELECT id, created_by FROM documents WHERE id = ?').get(id);
     if (!old || !canEdit(req.user, old)) throw fail(404, 'Documentul nu a fost găsit.');
-    if (old.refused_at) throw fail(400, 'Semnarea a fost refuzată. Repuneți documentul în circulație mai întâi.');
-    const turn = currentSigner(id);
-    if (!turn) throw fail(400, 'Toți semnatarii au semnat deja.');
-    // cel mult o retrimitere la 5 minute pentru același document, ca semnatarul să nu fie inundat de e-mailuri
+    const turns = docTurns(id);
+    if (!turns.length) throw fail(400, 'Nu așteaptă nimeni să semneze: fișierele sunt semnate sau au semnarea refuzată.');
+    // cel mult o retrimitere la 5 minute pentru același document, ca semnatarii să nu fie inundați de e-mailuri
     const last = reminded.get(id) || 0;
     if (Date.now() - last < 5 * 60000) throw fail(429, 'Notificarea a fost retrimisă recent. Reîncercați peste câteva minute.');
     reminded.set(id, Date.now());
-    return { mail: await notifySigners(req, id, [turn]) };
+    return { mail: await notifySigners(req, id, turns) };
+  });
+
+  // --- spre informare: versiuni proprii și comentarii la fișierele Word / Excel ---
+  // Oricine vede documentul poate încărca propria versiune a unui fișier Word / Excel și / sau un comentariu
+  // scurt, cât timp informarea este deschisă. Toate contribuțiile sunt vizibile celor care văd documentul.
+  app.post('/api/files/:id/contributions', { preHandler: requireUser }, async (req) => {
+    const fileId = paramId(req);
+    const acc = accessClause(req.user);
+    const f = db
+      .prepare(
+        `SELECT f.id, f.name, f.document_id, d.title, d.informare, d.review_until FROM document_files f JOIN documents d ON d.id = f.document_id
+         WHERE f.id = ? AND f.source_id IS NULL AND f.signed_by_name IS NULL AND ${acc.sql}`
+      )
+      .get(fileId, ...acc.params);
+    const multipart = req.isMultipart();
+    const refuse = async (code, message) => {
+      if (multipart) await discardUploads(req);
+      throw fail(code, message);
+    };
+    if (!f) await refuse(404, 'Fișierul nu a fost găsit.');
+    if (!informOpen(f)) await refuse(400, f.informare ? 'Termenul pentru informare a expirat.' : 'Documentul nu este trimis spre informare.');
+    const kind = informKind(f.name);
+    if (!kind) await refuse(400, 'La informare se pot adăuga versiuni și comentarii doar pentru fișierele Word sau Excel.');
+    const { data, saved } = multipart ? await readUploads(req) : { data: req.body, saved: [] };
+    try {
+      if (saved.length > 1) throw fail(400, 'Încărcați o singură versiune.');
+      const comment = str(data && data.comment, 2000);
+      if (comment.length > MAX_COMMENT) throw fail(400, `Comentariul poate avea cel mult ${MAX_COMMENT} de caractere.`);
+      const up = saved[0];
+      if (up && informKind(up.name) !== kind) {
+        throw fail(400, kind === 'word' ? 'Versiunea trebuie să fie tot un document Word (.docx, .doc, .odt, .rtf).' : 'Versiunea trebuie să fie tot un tabel Excel (.xlsx, .xls, .ods, .csv).');
+      }
+      if (!up && !comment) throw fail(400, 'Încărcați versiunea dvs. sau scrieți un comentariu.');
+      const id = lastId(
+        db
+          .prepare('INSERT INTO file_contributions (document_id, file_id, user_id, user_name, name, stored, size, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+          .run(f.document_id, fileId, req.user.id, req.user.full_name, up ? up.name : null, up ? up.stored : null, up ? up.size : null, comment)
+      );
+      markSeen(req.user.id, f.document_id);
+      audit(req, 'informare: contribuție adăugată', `#${f.document_id} ${f.title}: ${f.name}${up ? '; versiune ' + up.name : ''}${comment ? '; comentariu: ' + comment : ''}`);
+      return { id };
+    } catch (e) {
+      removeStored(saved.map((x) => x.stored));
+      throw e;
+    }
+  });
+  // Contribuția proprie se poate șterge cât timp informarea este deschisă; autorul documentului (sau un
+  // administrator) poate șterge orice contribuție, oricând.
+  app.delete('/api/contributions/:id', { preHandler: requireUser }, async (req) => {
+    const c = db
+      .prepare(
+        `SELECT c.id, c.user_id, c.user_name, c.name, c.stored, c.comment, c.document_id, f.name AS file, d.title, d.created_by, d.informare, d.review_until
+         FROM file_contributions c JOIN document_files f ON f.id = c.file_id JOIN documents d ON d.id = c.document_id WHERE c.id = ?`
+      )
+      .get(paramId(req));
+    const allowed = c && accessibleDoc(req.user, c.document_id) && (canEdit(req.user, c) || (c.user_id === req.user.id && informOpen(c)));
+    if (!allowed) throw fail(404, 'Contribuția nu a fost găsită sau nu o puteți șterge.');
+    db.prepare('DELETE FROM file_contributions WHERE id = ?').run(c.id);
+    if (c.stored) removeStored([c.stored]);
+    audit(req, 'informare: contribuție ștearsă', `#${c.document_id} ${c.title}: ${c.file}; de la ${c.user_name}${c.name ? '; versiune ' + c.name : ''}`);
+    return { ok: true };
+  });
+  app.get('/api/contributions/:id', { preHandler: requireUser }, async (req, reply) => {
+    const c = db.prepare('SELECT name, stored, document_id, user_name FROM file_contributions WHERE id = ? AND stored IS NOT NULL').get(paramId(req));
+    const file = c && accessibleDoc(req.user, c.document_id) ? path.join(UPLOAD_DIR, c.stored) : null;
+    if (!file || !fs.existsSync(file)) throw fail(404, 'Versiunea nu a fost găsită.');
+    const ext = path.extname(c.name);
+    if (sendStored(req, reply, file, `${path.basename(c.name, ext)} (${c.user_name})${ext}`)) {
+      markSeen(req.user.id, c.document_id);
+      audit(req, 'informare: versiune descărcată', `#${c.document_id} ${c.name} (de la ${c.user_name})`);
+    }
+    return reply;
   });
 
   // --- setări (admin): păstrate în baza de date, deci rămân la actualizarea aplicației ---
   const publicSettings = () => {
     const { smtp_pass, ...s } = mail.getSettings();
-    const { office_secret, ...o } = office.getSettings();
-    return { ...s, ...o, has_password: !!smtp_pass, has_office_secret: !!office_secret, mcp_enabled: mcpEnabled() };
+    return { ...s, has_password: !!smtp_pass, mcp_enabled: mcpEnabled() };
   };
   app.get('/api/admin/settings', { preHandler: requireAdmin }, async () => publicSettings());
   app.put('/api/admin/settings', { preHandler: requireAdmin }, async (req) => {
@@ -1495,21 +1642,9 @@ app.register(async (app) => {
     // parola nu este trimisă niciodată înapoi către browser; se schimbă doar dacă este completată
     if (b.clear_password) values.smtp_pass = '';
     else if (b.smtp_pass) values.smtp_pass = String(b.smtp_pass).slice(0, 500);
-    const office_url = office.trimUrl(str(b.office_url, 200));
-    const office_app_url = office.trimUrl(str(b.office_app_url, 200));
-    for (const u of [office_url, office_app_url]) {
-      if (u && !/^https?:\/\/[^\s/]+(\/[^\s]*)?$/.test(u)) throw fail(400, 'Adresele editorului de documente trebuie să înceapă cu http:// sau https://.');
-    }
-    const ov = { office_url, office_app_url };
-    if (b.clear_office_secret) ov.office_secret = '';
-    else if (b.office_secret) {
-      if (String(b.office_secret).length < 8) throw fail(400, 'Cheia secretă a editorului trebuie să aibă cel puțin 8 caractere.');
-      ov.office_secret = String(b.office_secret).slice(0, 500);
-    }
     const mcpBefore = mcpEnabled();
     tx(() => {
       mail.saveSettings(values);
-      office.saveSettings(ov);
       if (typeof b.mcp_enabled === 'boolean') {
         db.prepare("INSERT INTO settings (key, value) VALUES ('mcp_enabled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(b.mcp_enabled ? '1' : '0');
       }
@@ -1517,7 +1652,7 @@ app.register(async (app) => {
     audit(
       req,
       'setări modificate',
-      `SMTP ${values.smtp_host || 'dezactivat'}; editor ${office.enabled() ? office_url : 'dezactivat'}; asistenți AI ${mcpEnabled() ? 'permiși' : 'opriți'}${mcpEnabled() !== mcpBefore ? ' (schimbat)' : ''}`
+      `SMTP ${values.smtp_host || 'dezactivat'}; asistenți AI ${mcpEnabled() ? 'permiși' : 'opriți'}${mcpEnabled() !== mcpBefore ? ' (schimbat)' : ''}`
     );
     return publicSettings();
   });
@@ -1584,220 +1719,26 @@ app.register(async (app) => {
 
   app.delete('/api/documents/:id', { preHandler: requireEditor }, async (req) => {
     const id = paramId(req);
-    const old = db.prepare('SELECT id, title, created_by, bundle_id FROM documents WHERE id = ?').get(id);
+    const old = db.prepare('SELECT id, title, created_by FROM documents WHERE id = ?').get(id);
     if (!old || !canEdit(req.user, old)) throw fail(404, 'Documentul nu a fost găsit sau nu îl puteți șterge.');
     const signers = db.prepare('SELECT signed_at FROM document_signers WHERE document_id = ?').all(id);
     if (!canDelete(req.user, old, signers)) throw fail(403, 'Documentul are deja semnături; doar un administrator îl poate șterge.');
     audit(req, 'document șters', `#${id} ${old.title}`);
-    const stored = db.prepare('SELECT id, stored FROM document_files WHERE document_id = ?').all(id).flatMap((f) => [f.stored, ...versionsStored(f.id)]);
+    const stored = originalsOf(id).flatMap((f) => storedOf(f.id));
     db.prepare('DELETE FROM documents WHERE id = ?').run(id);
-    tidyBundle(old.bundle_id);
     removeStored(stored);
     return { ok: true };
   });
 
-  // --- editare în pagină (ONLYOFFICE) ---
-  // Cine poate modifica un fișier: autorul (sau un administrator) oricând; ceilalți care văd documentul
-  // doar cât timp avizarea este deschisă, iar la documentele text doar cu modificări urmărite.
-  // Versiunile semnate și documentele care au deja semnături nu se mai modifică.
-  const officeFile = db.prepare(
-    `SELECT f.id, f.name, f.stored, f.size, f.version, f.signed_by_name, d.id AS document_id, d.title, d.created_by, d.review_until
-     FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ?`
-  );
-  function editRights(user, f) {
-    const type = office.typeOf(f.name);
-    if (!type) return { edit: false, reason: 'Acest tip de fișier nu se poate deschide în editor.' };
-    if (!type[1]) return { edit: false, reason: 'Formatul vechi se poate doar citi. Pentru modificări, salvați fișierul ca .docx, .xlsx sau .pptx.' };
-    if (f.signed_by_name) return { edit: false, reason: 'Versiunea semnată nu se poate modifica.' };
-    if (db.prepare('SELECT 1 FROM document_signers WHERE document_id = ? AND signed_at IS NOT NULL').get(f.document_id)) {
-      return { edit: false, reason: 'Documentul are deja semnături; o modificare le-ar invalida.' };
-    }
-    if (canEdit(user, f)) return { edit: true, review: false };
-    if (reviewOpen(f)) return { edit: true, review: type[0] === 'word' };
-    if (f.review_until) return { edit: false, reason: `Termenul de avizare a expirat la ${f.review_until.split('-').reverse().join('.')}.` };
-    return { edit: false, reason: 'Doar autorul poate modifica acest document.' };
-  }
+  // Fișierul (original sau versiune semnată), dacă documentul lui este vizibil utilizatorului.
   function accessibleFile(user, id) {
     const acc = accessClause(user);
-    const ok = db.prepare(`SELECT 1 FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ? AND ${acc.sql}`).get(id, ...acc.params);
-    return ok ? officeFile.get(id) : null;
+    return db
+      .prepare(`SELECT f.id, f.name, f.stored, f.document_id FROM document_files f JOIN documents d ON d.id = f.document_id WHERE f.id = ? AND ${acc.sql}`)
+      .get(id, ...acc.params);
   }
-  // adresa la care serverul de documente ajunge la aplicație (poate diferi de cea din browser, ex. în Docker)
-  const appBase = (req) => office.trimUrl(office.getSettings().office_app_url || mail.getSettings().app_url || `${req.protocol}://${req.host}`);
-  const lockInfo = (l) => (l ? { name: l.name, since: new Date(l.since).toISOString() } : null);
 
-  app.get('/api/office/:id/config', { preHandler: requireUser }, async (req) => {
-    if (!office.enabled()) throw fail(400, 'Editorul de documente nu este configurat. Administratorul îl setează în pagina „Setări”.');
-    const f = accessibleFile(req.user, paramId(req));
-    if (!f || !fs.existsSync(path.join(UPLOAD_DIR, f.stored))) throw fail(404, 'Fișierul nu a fost găsit.');
-    const type = office.typeOf(f.name);
-    if (!type) throw fail(400, 'Acest tip de fișier nu se poate deschide în editor.');
-    const rights = editRights(req.user, f);
-    let mode = rights.edit && req.query.view !== '1' ? 'edit' : 'view';
-    let lockedBy = null;
-    // dacă altcineva lucrează deja la fișier, deschidem doar pentru citire
-    if (mode === 'edit') {
-      const l = office.takeLock(f.id, req.user);
-      if (!l.ok) {
-        mode = 'view';
-        lockedBy = lockInfo(l.lock);
-      }
-    }
-    const canWrite = mode === 'edit';
-    const base = appBase(req);
-    const config = {
-      documentType: type[0],
-      document: {
-        fileType: office.extOf(f.name),
-        key: office.docKey(f.stored),
-        title: f.name,
-        url: `${base}/api/office/file/${f.id}?t=${office.fileToken(f.id, f.stored)}`,
-        permissions: {
-          // la avizarea documentelor text: doar modificări urmărite, pe care autorul le acceptă sau le respinge
-          edit: canWrite && !rights.review,
-          review: canWrite,
-          comment: canWrite,
-          download: true,
-          print: true,
-          chat: false,
-        },
-      },
-      editorConfig: {
-        mode,
-        lang: 'ro',
-        region: 'ro-RO',
-        callbackUrl: `${base}/api/office/callback?f=${f.id}`,
-        user: { id: String(req.user.id), name: req.user.full_name },
-        customization: { forcesave: false, autosave: true, compactHeader: true, uiTheme: 'theme-light', chat: false },
-        coEditing: { mode: 'strict', change: false },
-      },
-    };
-    config.token = office.sign(config);
-    markSeen(req.user.id, f.document_id);
-    audit(req, canWrite ? 'fișier deschis pentru editare' : 'fișier deschis în editor', `#${f.document_id} ${f.name}`);
-    return {
-      config,
-      scriptUrl: `${office.trimUrl(office.getSettings().office_url)}/web-apps/apps/api/documents/api.js`,
-      mode,
-      review: canWrite && !!rights.review,
-      canEdit: rights.edit,
-      reason: rights.edit ? (lockedBy ? `${lockedBy.name} lucrează acum la acest fișier.` : '') : rights.reason,
-      lockedBy,
-      reviewUntil: f.review_until || '',
-      name: f.name,
-      title: f.title,
-    };
-  });
-
-  // Semnal de viață din pagina editorului: păstrează blocarea cât timp editorul este deschis.
-  // Cine are fișierul doar pentru citire află așa când s-a eliberat.
-  app.post('/api/office/:id/heartbeat', { preHandler: requireUser }, async (req) => {
-    const f = accessibleFile(req.user, paramId(req));
-    if (!f) throw fail(404, 'Fișierul nu a fost găsit.');
-    const l = office.lockOf(f.id);
-    const rights = editRights(req.user, f);
-    if (req.body?.editing && rights.edit && (!l || l.userId === req.user.id)) {
-      office.takeLock(f.id, req.user);
-      return { mine: true };
-    }
-    return { mine: false, lockedBy: l && l.userId !== req.user.id ? lockInfo(l) : null, free: !l && rights.edit };
-  });
-
-  // Serverul de documente descarcă fișierul prin linkul temporar semnat (nu are sesiunea utilizatorului).
-  async function requireOfficeFile(req) {
-    const p = office.verify(req.query.t);
-    const f = p && db.prepare('SELECT id, name, stored FROM document_files WHERE id = ?').get(paramId(req));
-    if (!f || p.f !== f.id || p.s !== f.stored) throw fail(403, 'Link de fișier invalid sau expirat.');
-    req.officeFile = f;
-  }
-  app.get('/api/office/file/:id', { preHandler: requireOfficeFile }, async (req, reply) => {
-    const file = path.join(UPLOAD_DIR, req.officeFile.stored);
-    if (!fs.existsSync(file)) throw fail(404, 'Fișierul nu a fost găsit.');
-    return reply.type('application/octet-stream').header('Content-Disposition', 'attachment').send(fs.createReadStream(file));
-  });
-
-  // Apelul serverului de documente (stare sesiune / fișier salvat). Corpul vine semnat cu cheia comună;
-  // folosim doar conținutul verificat din jeton, nu câmpurile nesemnate.
-  async function requireOfficeCallback(req) {
-    const auth = String(req.headers.authorization || '');
-    const fromBody = req.body && typeof req.body.token === 'string' ? office.verify(req.body.token) : null;
-    const fromHeader = !fromBody && auth.startsWith('Bearer ') ? office.verify(auth.slice(7)) : null;
-    const payload = fromBody || (fromHeader && (fromHeader.payload || fromHeader));
-    if (!payload || typeof payload !== 'object') throw fail(403, 'Apel nesemnat sau cu semnătură greșită.');
-    req.officeCall = payload;
-  }
-  // Descarcă versiunea salvată de serverul de documente, cu limita obișnuită de 50 MB.
-  async function fetchSaved(url, dest) {
-    const res = await fetch(url, { signal: AbortSignal.timeout(120000) });
-    if (!res.ok || !res.body) throw new Error('descărcare eșuată: HTTP ' + res.status);
-    if (Number(res.headers.get('content-length')) > MAX_FILE) throw new Error('fișier prea mare');
-    let size = 0;
-    const limit = new Transform({
-      transform(chunk, enc, cb) {
-        size += chunk.length;
-        cb(size > MAX_FILE ? new Error('fișier prea mare') : null, chunk);
-      },
-    });
-    await pipeline(Readable.fromWeb(res.body), limit, fs.createWriteStream(dest));
-    return size;
-  }
-  app.post('/api/office/callback', { preHandler: requireOfficeCallback }, async (req) => {
-    const c = req.officeCall;
-    const fileId = Number(req.query.f);
-    const f = isId(fileId) ? officeFile.get(fileId) : null;
-    // cheia trebuie să fie a acestui fișier: versiunea curentă sau una anterioară (sesiune începută înainte de ultima salvare)
-    const keys = f ? [f.stored, ...versionsStored(f.id)].map(office.docKey) : [];
-    if (!f || !keys.includes(c.key)) {
-      req.log.warn({ fileId, key: c.key }, 'apel ONLYOFFICE pentru un fișier necunoscut');
-      return { error: 1 };
-    }
-    const users = Array.isArray(c.users) ? c.users.map(Number) : [];
-    if (c.status === 1) {
-      // sesiune activă: blocarea rămâne a celui care editează
-      const l = office.lockOf(f.id);
-      if (l && users.includes(l.userId)) office.takeLock(f.id, { id: l.userId, full_name: l.name });
-      return { error: 0 };
-    }
-    if (c.status === 2 || c.status === 6) {
-      if (typeof c.url !== 'string' || !/^https?:\/\//.test(c.url)) return { error: 1 };
-      // cineva a semnat între deschiderea editorului și salvare: conținutul semnat nu se mai schimbă
-      if (f.signed_by_name || db.prepare('SELECT 1 FROM document_signers WHERE document_id = ? AND signed_at IS NOT NULL').get(f.document_id)) {
-        req.log.warn({ fileId: f.id }, 'salvare ONLYOFFICE refuzată: documentul are deja semnături');
-        office.releaseLock(f.id);
-        return { error: 1 };
-      }
-      const editor = isId(users[0]) ? db.prepare('SELECT username, full_name FROM users WHERE id = ?').get(users[0]) : null;
-      const stored = crypto.randomBytes(16).toString('hex');
-      try {
-        const size = await fetchSaved(c.url, path.join(UPLOAD_DIR, stored));
-        const version = tx(() => {
-          const cur = db.prepare('SELECT id, stored, size, version, edited_by_name, edited_at, created_at FROM document_files WHERE id = ?').get(f.id);
-          if (!cur) throw new Error('fișierul a fost șters între timp');
-          db.prepare('INSERT INTO file_versions (file_id, version, stored, size, edited_by_name, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
-            cur.id, cur.version, cur.stored, cur.size, cur.edited_by_name, cur.edited_at || cur.created_at
-          );
-          db.prepare("UPDATE document_files SET stored = ?, size = ?, version = version + 1, edited_by_name = ?, edited_at = datetime('now') WHERE id = ?").run(
-            stored, size, editor ? editor.full_name : 'Editor de documente', f.id
-          );
-          db.prepare("UPDATE documents SET updated_at = datetime('now') WHERE id = ?").run(f.document_id);
-          return cur.version + 1;
-        });
-        audit(req, 'fișier modificat în editor', `#${f.document_id} ${f.name} (versiunea ${version}; cea anterioară se păstrează)`, editor?.username || 'editor');
-      } catch (e) {
-        removeStored([stored]);
-        req.log.error(e, 'salvarea din ONLYOFFICE a eșuat');
-        return { error: 1 };
-      }
-      if (c.status === 2) office.releaseLock(f.id);
-      return { error: 0 };
-    }
-    // 3 = eroare la salvare, 4 = închis fără modificări, 7 = eroare la salvarea forțată
-    if (c.status === 3 || c.status === 7) req.log.error({ fileId: f.id, status: c.status }, 'ONLYOFFICE nu a putut salva documentul');
-    if (c.status === 3 || c.status === 4) office.releaseLock(f.id);
-    return { error: 0 };
-  });
-
-  // Versiunile anterioare ale unui fișier modificat în editor.
+  // Versiunile anterioare ale unui fișier modificat în editorul din pagină (eliminat în 2.0), păstrate pentru istoric.
   app.get('/api/files/:id/versions', { preHandler: requireUser }, async (req) => {
     const f = accessibleFile(req.user, paramId(req));
     if (!f) throw fail(404, 'Fișierul nu a fost găsit.');
@@ -1847,7 +1788,7 @@ app.register(async (app) =>
   require('./mcp')(app, {
     db, fail, str, isId, sha, audit, UPLOAD_DIR, DATA_DIR, MAX_FILE, pdfsig, reminded,
     isBlocked, recordFail, mcpEnabled, localToday, accessClause, listDocuments, readDoc, createDocument, updateDocument,
-    currentSigner, actorOf, notifySigners, markSeen, removeStored, BLOCKED_EXT,
+    currentSigner, docTurns, actorOf, notifySigners, markSeen, removeStored, BLOCKED_EXT,
   })
 );
 
@@ -1859,7 +1800,12 @@ function cleanupLeftovers() {
       if (/^import-/.test(n)) fs.rmSync(path.join(DATA_DIR, n), { recursive: true, force: true });
     }
     // Fișierele fără document (o încărcare întreruptă) nu se șterg automat, doar se semnalează.
-    const known = new Set(db.prepare('SELECT stored FROM document_files UNION ALL SELECT stored FROM file_versions').all().map((r) => r.stored));
+    const known = new Set(
+      db
+        .prepare('SELECT stored FROM document_files UNION ALL SELECT stored FROM file_versions UNION ALL SELECT stored FROM file_contributions WHERE stored IS NOT NULL')
+        .all()
+        .map((r) => r.stored)
+    );
     const orphans = fs.readdirSync(UPLOAD_DIR).filter((n) => !known.has(n)).length;
     if (orphans) console.warn(`Atenție: ${orphans} fișiere din ${UPLOAD_DIR} nu aparțin niciunui document.`);
     const missing = [...known].filter((n) => !fs.existsSync(path.join(UPLOAD_DIR, n))).length;
@@ -1893,15 +1839,15 @@ function remindDeadlines() {
     const today = localToday();
     const due = db
       .prepare(
-        `SELECT d.id, d.title FROM documents d WHERE d.sign_until <> '' AND d.sign_until <= ? AND d.sign_reminded <> ? AND d.refused_at IS NULL
+        `SELECT d.id, d.title FROM documents d WHERE d.sign_until <> '' AND d.sign_until <= ? AND d.sign_reminded <> ?
            AND EXISTS (SELECT 1 FROM document_signers s WHERE s.document_id = d.id AND s.signed_at IS NULL)`
       )
       .all(localDay(1), today);
     for (const d of due) {
       db.prepare('UPDATE documents SET sign_reminded = ? WHERE id = ?').run(today, d.id);
-      const turn = currentSigner(d.id);
-      if (!turn) continue;
-      notifySigners(null, d.id, [turn], { reminder: true })
+      const turns = docTurns(d.id);
+      if (!turns.length) continue;
+      notifySigners(null, d.id, turns, { reminder: true })
         .then((r) => {
           if (r && r.sent.length) auditInsert.run('sistem', '', 'reamintire de semnare', `#${d.id} ${d.title}: ${r.sent.join(', ')}`);
         })

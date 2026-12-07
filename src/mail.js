@@ -36,7 +36,8 @@ const sender = (s) => s.smtp_from || s.smtp_user || 'e-management@localhost';
 // ca interfața să poată avertiza autorul; o eroare de e-mail nu anulează salvarea documentului.
 // `origin` este adresa văzută în browserul unui administrator, folosită când „Adresa aplicației” nu este setată.
 // `reminder` = reamintirea automată când termenul de semnare se apropie sau a trecut.
-// Un utilizator cu `on_behalf` semnează ca înlocuitor al unei persoane absente.
+// Fiecare utilizator are `files` (PDF-urile pe care le are de semnat în acest document) și, ca înlocuitor al unei
+// persoane absente, `on_behalf`.
 async function sendSignRequests(doc, users, origin, { reminder = false } = {}) {
   const s = getSettings();
   const out = { disabled: !s.smtp_host, sent: [], failed: [], noEmail: [] };
@@ -61,10 +62,11 @@ async function sendSignRequests(doc, users, origin, { reminder = false } = {}) {
             `  ${doc.title}${doc.number ? ' (nr. ' + doc.number + ')' : ''}\n` +
             `  Data documentului: ${date}\n` +
             due +
+            (u.files && u.files.length ? `  De semnat: ${u.files.join(', ')}\n` : '') +
             (u.on_behalf ? `  Semnați în locul: ${u.on_behalf} (absent)\n` : '') +
             `\n` +
-            `Pași: deschideți ${url ? url + '/#notificari' : 'aplicația e-Management ANSC (secțiunea Notificări)'}, descărcați versiunea curentă a documentului,\n` +
-            `semnați-o digital și încărcați fișierul semnat în aceeași înregistrare.\n\n` +
+            `Pași: deschideți ${url ? url + '/#notificari' : 'aplicația e-Management ANSC (secțiunea Notificări)'}, descărcați versiunea curentă a fiecărui PDF,\n` +
+            `semnați-o digital și încărcați fișierul semnat în dreptul lui.\n\n` +
             `Acest mesaj a fost generat automat.`,
         });
         out.sent.push(u.full_name);
@@ -78,9 +80,9 @@ async function sendSignRequests(doc, users, origin, { reminder = false } = {}) {
   return out;
 }
 
-// Anunță autorul că semnarea documentului a fost refuzată (cine, de ce, ce semnături s-au anulat).
+// Anunță autorul că semnarea unui PDF din document a fost refuzată (cine, de ce, ce semnături s-au anulat).
 // Același format de rezultat ca sendSignRequests, ca interfața să poată arăta dacă e-mailul a plecat.
-async function sendRefusal(doc, author, { name, reason, canceled }, origin) {
+async function sendRefusal(doc, author, { name, reason, canceled, file }, origin) {
   const s = getSettings();
   const out = { disabled: !s.smtp_host, sent: [], failed: [], noEmail: [] };
   if (out.disabled) return out;
@@ -98,14 +100,16 @@ async function sendRefusal(doc, author, { name, reason, canceled }, origin) {
       subject: `Semnare refuzată: ${doc.title}`,
       text:
         `Bună ziua, ${author.full_name},\n\n` +
-        `${name} a refuzat să semneze documentul dvs. în sistemul e-Management ANSC:\n\n` +
+        `${name} a refuzat să semneze un fișier din documentul dvs. în sistemul e-Management ANSC:\n\n` +
         `  ${doc.title}${doc.number ? ' (nr. ' + doc.number + ')' : ''}\n` +
-        `  Data documentului: ${date}\n\n` +
+        `  Data documentului: ${date}\n` +
+        (file ? `  Fișierul: ${file}\n` : '') +
+        `\n` +
         `Motivul refuzului:\n  ${String(reason).replace(/\n/g, '\n  ')}\n\n` +
-        (canceled.length ? `Semnăturile existente au fost anulate: ${canceled.join(', ')}.\n` : '') +
-        `Documentul a fost retras: până când îl repuneți în circulație îl vedeți doar dvs. și persoana care a refuzat.\n\n` +
+        (canceled.length ? `Semnăturile acestui fișier au fost anulate: ${canceled.join(', ')}.\n` : '') +
+        `Semnarea fișierului stă până când îl repuneți în circulație; celelalte fișiere ale documentului își continuă semnarea.\n\n` +
         `Pași: deschideți ${url ? url + '/#notificari' : 'aplicația e-Management ANSC (secțiunea Notificări)'}, apoi fie încărcați o versiune nouă\n` +
-        `a documentului, fie confirmați repunerea lui în circulație fără modificări. Semnarea reîncepe de la primul semnatar.\n\n` +
+        `a fișierului, fie confirmați repunerea lui în circulație fără modificări. Semnarea lui reîncepe de la primul semnatar.\n\n` +
         `Acest mesaj a fost generat automat.`,
     });
     out.sent.push(author.full_name);

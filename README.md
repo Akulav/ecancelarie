@@ -33,7 +33,7 @@ O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără
 - **Vizibilitate** pentru toți angajații sau doar pentru subdiviziunile și persoanele selectate (o subdiviziune include
   și subdiviziunile din subordinea ei). Autorul și administratorii văd documentul întotdeauna.
 - **Acasă**: pagina de start arată ce aveți de semnat (cu termenele), documentele dvs. aflate la semnare,
-  favoritele, documentele noi, avizările deschise și colegii absenți azi.
+  favoritele, documentele noi, documentele spre informare și colegii absenți azi.
 - **Favorite**: steaua dintr-un document îl păstrează la îndemână (preferință personală, fiecare are ale lui).
 - **Temă luminoasă sau întunecată**: din meniul contului (implicit, după setarea sistemului); alegerea se păstrează
   în browser.
@@ -41,28 +41,27 @@ O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără
   arhivă ZIP (un dosar pentru fiecare document) sau marcarea lor ca văzute.
 - Documentele **fără dată** (formulare, modele) au propriul grup și propria opțiune în filtrul după an.
 - **Notificări**: pictograma cutiei poștale arată documentele nevăzute și cele care așteaptă semnătura.
-- **Avizare**: până la un termen, cei care văd documentul îl deschid și îl modifică direct în pagină (editorul
-  ONLYOFFICE); la documentele Word modificările lor apar ca propuneri, iar autorul le acceptă sau le respinge.
+- **Spre informare** (fișiere Word / Excel): până la un termen opțional, oricine vede documentul își încarcă propria
+  versiune a fișierului și / sau un comentariu (cel mult 256 de caractere). Toate versiunile și comentariile apar în
+  document, la fișierul respectiv; autorul le poate șterge, fiecare și-o poate șterge pe a sa cât timp este deschisă.
 
 </td>
 <td width="50%" valign="top">
 
-### ✍️ Semnare în lanț
-- Autorul încarcă documentul și stabilește ordinea semnatarilor. Primul îl descarcă, îl semnează digital (în afara
-  aplicației) și încarcă versiunea semnată; apoi următorul, și tot așa.
-- Se păstrează doar originalele și ultima versiune semnată (care conține deja semnăturile anterioare).
-- Persoana aflată la rând primește un **e-mail**.
+### ✍️ Semnare în lanț, pe fiecare PDF
+- **Se semnează doar fișierele PDF.** La încărcare, pentru fiecare PDF autorul bifează „Spre semnare”, alege
+  semnatarii și ordinea lor. Fiecare PDF are lanțul lui; PDF-urile diferite se semnează în paralel, iar aceeași
+  persoană poate fi în lanțurile mai multor PDF-uri (le semnează pe fiecare).
+- Fiecare semnatar, la rândul lui, semnează PDF-ul cu tokenul (MoldSign) sau încarcă PDF-ul semnat în altă aplicație.
+  Versiunea încărcată trebuie să conțină o semnătură validă; se păstrează originalul și ultima versiune semnată.
+- Persoanele aflate la rând primesc un **e-mail** (unul pe document, cu PDF-urile pe care le au de semnat).
+- **Refuzul** se face pe un PDF, cu motiv: semnăturile acelui PDF se anulează, iar autorul îl repune în circulație
+  (cu o versiune nouă sau fără); celelalte PDF-uri ale documentului își continuă semnarea.
 - **Absențe**: administratorul înregistrează în pagina „Angajați” concediile și deplasările (tip, de la, până la).
   Cât timp lipsește, persoana trece la finalul ordinii de semnare, iar colegii o văd marcată „Absent până la …”.
   Cu un **înlocuitor** ales, ordinea nu se schimbă: înlocuitorul vede documentele și semnează în locul ei.
-- **Termen de semnare** (opțional): documentele cu termen depășit sunt marcate cu roșu, iar persoana aflată la rând
-  primește o reamintire pe e-mail cu o zi înainte de termen și apoi zilnic (în zilele lucrătoare, 9–18).
-- **Documente legate (pachet)**: când fișierele care merg împreună se semnează de persoane diferite (ex. contractul
-  și anexa), bifați „Semnatari diferiți pe fișiere” la încărcare: fiecare fișier devine un document cu semnatarii
-  lui, iar documentele se semnează în paralel și apar împreună. Din document: „Adaugă document legat”, „Leagă de alt document”, „Scoate din pachet”
-  și descărcarea întregului pachet (ZIP). Fiecare îl vede doar pe cele
-  la care are acces.
-- Aplicația nu validează criptografic semnătura; refuză doar un fișier identic cu unul deja existent.
+- **Termen de semnare** (opțional): documentele cu termen depășit sunt marcate cu roșu, iar cei aflați la rând
+  primesc o reamintire pe e-mail cu o zi înainte de termen și apoi zilnic (în zilele lucrătoare, 9–18).
 
 </td>
 </tr>
@@ -115,42 +114,6 @@ npm install
 
 Apoi reporniți serverul. Datele din `data/` (inclusiv setările SMTP, păstrate în baza de date) rămân neschimbate.
 
-## 📝 Avizare și editorul de documente
-
-Fișierele se deschid și se modifică direct în pagină prin **ONLYOFFICE Docs** (ediția Community, gratuită, licență
-AGPL), instalat separat în rețeaua internă. Fără el, aplicația funcționează normal, doar fără butoanele de editare.
-
-**Instalare** (Docker, ~4 GB RAM; ediția gratuită permite 20 de persoane în editor simultan):
-
-```bash
-docker run -d --name onlyoffice --restart=always -p 8080:80   -e JWT_SECRET=o-cheie-lunga-si-aleatorie   -e ALLOW_PRIVATE_IP_ADDRESS=true   onlyoffice/documentserver
-```
-
-`ALLOW_PRIVATE_IP_ADDRESS` îi permite serverului de documente să descarce fișierele de la aplicație, aflată tot în
-rețeaua internă. Apoi, în **Setări → Editor de documente**:
-
-| Câmp | Ce se completează |
-| :-- | :-- |
-| Adresa serverului de documente | adresa la care browserele ajung la ONLYOFFICE, ex. `http://docs.ansc.local:8080` |
-| Cheia secretă (JWT) | aceeași valoare ca `JWT_SECRET` de mai sus |
-| Adresa aplicației pentru serverul de documente | doar dacă ONLYOFFICE nu ajunge la aplicație prin „Adresa aplicației”, ex. `http://10.0.0.5:3080` (în Docker, `localhost` nu este calculatorul gazdă) |
-
-Dacă aplicația este servită prin HTTPS, și ONLYOFFICE trebuie servit prin HTTPS (browserul blochează un editor HTTP
-într-o pagină HTTPS).
-
-**Cum funcționează:**
-
-- La adăugarea documentului, autorul activează „Avizare” și alege termenul. Până la acel termen (inclusiv), oricine
-  vede documentul îl poate deschide cu **Avizează**: la Word modificările apar ca propuneri urmărite, plus comentarii;
-  foile de calcul și prezentările se modifică direct. După termen, documentul este doar pentru citire.
-- **O singură persoană editează un fișier la un moment dat.** Cine îl deschide primul îl poate modifica; ceilalți îl
-  văd doar pentru citire („Maria Rusu lucrează acum la acest fișier”) și primesc butonul „Deschide pentru editare”
-  când se eliberează. Blocarea se eliberează la închiderea editorului sau după 3 minute fără semnal de la pagină.
-- Autorul (și administratorii) pot edita oricând. Versiunile semnate și documentele care au deja semnături nu se mai
-  modifică. Formatele vechi (`.doc`, `.xls`, `.ppt`) se deschid doar pentru citire.
-- Fiecare salvare creează o **versiune nouă**; versiunile anterioare rămân descărcabile (pictograma de istoric de lângă
-  fișier) și sunt incluse în backup.
-
 ## 🤖 Asistenți AI (MCP)
 
 Aplicația este și server [MCP](https://modelcontextprotocol.io) (Model Context Protocol), la adresa
@@ -173,11 +136,11 @@ drepturile acestuia**.
 | :-- | :-- |
 | `whoami` | utilizatorul, rolul și dacă jetonul permite modificări |
 | `search_documents` | căutare după text, etichete, categorie, perioadă și stare (de semnat de mine, nevăzute, ale mele…) |
-| `get_document` | toate datele unui document: fișiere, etichete, vizibilitate, lanțul de semnare |
+| `get_document` | toate datele unui document: fișiere, etichete, vizibilitate, lanțul de semnare al fiecărui PDF, contribuțiile de la informare |
 | `read_file` | textul din Word, Excel, PowerPoint, OpenDocument și fișierele text; PDF-urile și imaginile întregi (≤ 10 MB) |
 | `verify_signatures` | verificarea semnăturilor dintr-un PDF |
 | `list_people`, `list_units`, `list_categories` | angajații, organigrama, categoriile și etichetele (pentru id-uri) |
-| `create_document`, `update_document` | adăugare și modificare (editori și administratori, jeton cu modificare), cu fișiere atașate |
+| `create_document`, `update_document` | adăugare și modificare (editori și administratori, jeton cu modificare), cu fișiere atașate și semnatarii fiecărui PDF |
 | `remind_signer`, `mark_seen` | retrimiterea e-mailului de semnare; marcarea ca văzut |
 
 Un asistent **nu poate** semna (semnarea cere tokenul fizic), șterge documente, administra conturi sau schimba
@@ -191,10 +154,9 @@ Totul este în folderul `data/` al aplicației (sau în `DATA_DIR`):
 | Cale | Conținut |
 | :-- | :-- |
 | `data/ansc.db` | baza de date SQLite (utilizatori, organigramă, etichete, documente, semnături, setări SMTP) |
-| `data/uploads/` | fișierele încărcate și versiunile lor anterioare, sub nume aleatorii (numele original este în baza de date); nu sunt criptate pe disc |
+| `data/uploads/` | fișierele încărcate, versiunile semnate și cele de la informare, sub nume aleatorii (numele original este în baza de date); nu sunt criptate pe disc |
 
-Aplicația nu folosește fișier `.env`. Setările SMTP și ale editorului de documente nu sunt incluse în exportul de
-backup, fiind specifice serverului.
+Aplicația nu folosește fișier `.env`. Setările SMTP nu sunt incluse în exportul de backup, fiind specifice serverului.
 
 | Variabilă | Implicit | Rol |
 | :-- | :-- | :-- |
@@ -209,8 +171,7 @@ Făcut în aplicație: parole scrypt (minimum 10 caractere), sesiuni de 30 de zi
 verificarea originii la cererile care modifică date, antete CSP / HSTS / anti-clickjacking / COOP, blocare temporară
 după încercări eșuate de autentificare și de schimbare a parolei, jurnal de audit, verificarea accesului la fiecare
 fișier descărcat, refuzul încărcărilor neautorizate înainte de a scrie pe disc, limită de o retrimitere a e-mailului
-de semnare la 5 minute. Datele contului dispar din pagină imediat la ieșire sau la expirarea sesiunii. Schimbul cu
-editorul de documente este semnat (JWT): configurația, linkurile temporare spre fișiere și salvările.
+de semnare la 5 minute. Datele contului dispar din pagină imediat la ieșire sau la expirarea sesiunii.
 
 Jurnalul de audit este un lanț de amprente (SHA-256): fiecare înregistrare o conține pe a celei dinainte, așa că o
 înregistrare modificată sau ștearsă din mijloc, chiar direct în fișierul bazei de date, apare pe pagina Jurnal.
@@ -237,7 +198,6 @@ De asigurat la instalare:
 - `src/server.js`: serverul Fastify și toate rutele `/api`.
 - `src/backup.js`: exportul și importul complet.
 - `src/mail.js`: e-mailurile de semnare (nodemailer).
-- `src/office.js`: legătura cu ONLYOFFICE (JWT, tipuri de fișiere, blocarea de editare).
 - `src/mcp.js`: serverul MCP pentru asistenții AI (`/api/mcp`, jetoane personale, extragerea textului din Office).
 - `public/`: interfața (Vue 3 fără pas de build, servit local, fără CDN) și pictogramele (`favicon.svg`,
   `favicon.ico`, `apple-touch-icon.png`, `icon-512.png`, listate în `manifest.webmanifest`).

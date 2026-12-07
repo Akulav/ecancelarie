@@ -27,6 +27,11 @@ npm start          # http://localhost:3080 (HOST defaults to 0.0.0.0)
   the token's owner; tools must reuse `accessClause` / `listDocuments` / `readDoc` / `createDocument` / `updateDocument`)
 - `public/` — Vue 3 frontend served as static files (`app.js`, `style.css`, `index.html`); Vue is served from
   `node_modules` at `/vendor/vue.js`
+- Signing (2.0): only PDFs are signed, each with its own chain (`document_signers.file_id`; one person may be in
+  several chains). A signed version is a `document_files` row with `source_id` = the original; refusal is per file
+  (`document_files.refused_*`). "Spre informare" contributions (own Word/Excel version and/or comment ≤ 256 chars)
+  live in `file_contributions`. 1.x data (document-level chain, document refusal) is converted by `migrateSigning()`
+  in `db.js`, at startup and after importing an old backup. Pachete (bundles) and the ONLYOFFICE editor were removed.
 - Themes: colors in `style.css` are variables (`--xb-…` backgrounds/borders, `--xt-…` text) with light values in
   `:root` and dark values under `[data-theme="dark"]` and `prefers-color-scheme: dark`. New colors need both;
   `public/theme.js` applies the user's choice before first paint.
