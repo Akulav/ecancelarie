@@ -365,4 +365,13 @@ function verifyPdf(buf, dataDir) {
   });
 }
 
-module.exports = { verifyPdf, loadTrust };
+// Amprenta fiecărei semnături lizibile dintr-un PDF: intervalul semnat (ByteRange) și conținutul CMS.
+// Semnarea corectă adaugă o actualizare incrementală la sfârșitul fișierului, deci semnăturile anterioare rămân
+// neschimbate, la aceleași poziții: o versiune nouă trebuie să le conțină pe toate și să adauge cel puțin una.
+function signatureIds(buf) {
+  return findSignatures(buf)
+    .filter((s) => !s.broken)
+    .map((s) => s.range.join(' ') + ':' + crypto.createHash('sha256').update(s.der).digest('hex'));
+}
+
+module.exports = { verifyPdf, loadTrust, signatureIds };

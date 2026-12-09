@@ -44,7 +44,17 @@ const app = Fastify({ logger: { level: 'warn' }, trustProxy: trustProxySetting(p
 const fail = (code, message) => Object.assign(new Error(message), { statusCode: code, expose: true });
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g;
-const str = (v, max) => String(v ?? '').replace(CONTROL, '').trim().slice(0, max);
+// Câmpurile pe un singur rând (denumiri, nume, numere) nu păstrează tab-uri și rupturi de rând: ajung în subiectul
+// e-mailurilor, în antetul Content-Disposition și în jurnal, unde un rând nou ar putea falsifica o înregistrare.
+const LINEBREAKS = /[\t\r\n\u0085\u2028\u2029]+/g;
+const str = (v, max) => String(v ?? '').replace(CONTROL, '').replace(LINEBREAKS, ' ').trim().slice(0, max);
+// Textele pe mai multe rânduri (descriere, motivul refuzului, comentarii): rândurile noi rămân.
+const text = (v, max) => String(v ?? '').replace(CONTROL, '').replace(/\r\n?/g, '\n').trim().slice(0, max);
+// Numele unui fișier încărcat: fără cale, fără caractere de control bidirecționale (care ar putea ascunde extensia
+// reală, ex. „factura\u202efdp.exe”) și fără punctele / spațiile finale pe care Windows le elimină („x.exe.” → „x.exe”).
+// eslint-disable-next-line no-misleading-character-class
+const BIDI = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+const fileName = (v) => str(path.basename(String(v ?? '').replace(/\\/g, '/')).replace(BIDI, ''), 200).replace(/[. ]+$/, '');
 const isId = (n) => Number.isSafeInteger(n) && n > 0;
 const idOrNull = (v) => (v === null || v === undefined || v === '' ? null : isId(Number(v)) ? Number(v) : null);
 const idList = (v) => [...new Set((Array.isArray(v) ? v : []).slice(0, 2000).map(Number).filter(isId))];
@@ -115,6 +125,7 @@ const informOpen = (doc) => !!doc.informare && (!doc.review_until || doc.review_
 const INFORM_KINDS = { word: ['.doc', '.docx', '.odt', '.rtf'], excel: ['.xls', '.xlsx', '.ods', '.csv'] };
 const informKind = (name) => Object.keys(INFORM_KINDS).find((k) => INFORM_KINDS[k].includes(path.extname(String(name)).toLowerCase())) || null;
 const MAX_COMMENT = 256;
+const MAX_CONTRIBUTIONS = 10;
 
 // ---------- autentificare ----------
 // Încercările eșuate se numără pe (IP + utilizator) și pe IP; după prag urmează o pauză de 10 minute.
@@ -147,6 +158,10 @@ setInterval(() => {
 const DUMMY_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 
 const isHttps = (req) => req.protocol === 'https' || req.headers['x-forwarded-proto'] === 'https';
+// Jetoanele de semnare ale unui utilizator dispar la schimbarea parolei, la dezactivarea sau ștergerea contului.
+function dropSignTokens(userId) {
+  for (const [k, t] of signTokens) if (t.userId === userId) signTokens.delete(k);
+}
 
 // Jurnal de audit: cine, ce și când. Nu se șterge la import și nu poate fi modificat din interfață.
 const AUDIT_RETENTION_DAYS = 90;
@@ -331,7 +346,7 @@ function readDoc(data, docId = null) {
     doc_date,
     visibility,
     number: str(data.number, 60),
-    description: str(data.description, 5000),
+    description: text(data.description, 5000),
     // spre informare, cu termen opțional
     informare: data.informare === true,
     review_until: data.informare === true && data.review_until && validDate(str(data.review_until, 10)) ? str(data.review_until, 10) : '',
@@ -378,7 +393,13 @@ function fileHash(stored) {
 
 // Programe și scripturi: nu au ce căuta într-un sistem de documente, iar un astfel de fișier descărcat de pe un
 // server intern de încredere este exact ce ar folosi un atacator.
-const BLOCKED_EXT = new Set(['.exe', '.msi', '.bat', '.cmd', '.com', '.scr', '.ps1', '.psm1', '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.hta', '.lnk', '.cpl', '.jar', '.reg', '.dll', '.sh']);
+// Pe lângă programe: scurtături, pachete de instalare și imagini de disc care se deschid sau se execută cu un dublu clic.
+const BLOCKED_EXT = new Set([
+  '.exe', '.msi', '.msp', '.mst', '.bat', '.cmd', '.com', '.pif', '.scr', '.ps1', '.psm1', '.psd1', '.ps1xml', '.psc1',
+  '.vbs', '.vbe', '.js', '.jse', '.wsf', '.wsh', '.wsc', '.sct', '.hta', '.lnk', '.url', '.scf', '.cpl', '.msc', '.jar',
+  '.reg', '.inf', '.dll', '.sys', '.sh', '.chm', '.gadget', '.application', '.appref-ms', '.appx', '.appxbundle', '.msix',
+  '.msixbundle', '.iso', '.img', '.vhd', '.vhdx', '.xll', '.diagcab', '.library-ms', '.settingcontent-ms',
+]);
 
 // Citește formularul multipart: câmpul „data” (JSON) și fișierele, scrise direct pe disc.
 async function readUploads(req) {
@@ -391,7 +412,7 @@ async function readUploads(req) {
           part.file.resume();
           continue;
         }
-        const name = str(path.basename(part.filename), 200) || 'fisier';
+        const name = fileName(part.filename) || 'fisier';
         if (BLOCKED_EXT.has(path.extname(name).toLowerCase())) {
           part.file.resume();
           throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
@@ -901,6 +922,7 @@ app.register(async (app) => {
     db.prepare('DELETE FROM sessions WHERE user_id = ? AND token_hash <> ?').run(req.user.id, sha(req.cookies.sid));
     // parola schimbată (poate din cauza unei compromiteri): jetoanele AI create până acum se revocă
     db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(req.user.id);
+    dropSignTokens(req.user.id);
     // parola inițială generată la instalare nu mai este valabilă, deci fișierul cu ea dispare
     if (req.user.username === 'admin') fs.rm(INITIAL_PASSWORD_FILE, { force: true }, () => {});
     audit(req, 'parolă schimbată');
@@ -1185,6 +1207,7 @@ app.register(async (app) => {
       if ((password && id !== req.user.id) || !u.active) {
         db.prepare('DELETE FROM sessions WHERE user_id = ?').run(id);
         db.prepare('DELETE FROM api_tokens WHERE user_id = ?').run(id);
+        dropSignTokens(id);
       }
     });
     audit(req, 'utilizator modificat', `${u.username} (${u.role}${u.active ? '' : ', dezactivat'}${password ? ', parolă resetată' : ''})`);
@@ -1202,6 +1225,7 @@ app.register(async (app) => {
     }
     const turns = signTurnsOf(id);
     db.prepare('DELETE FROM users WHERE id = ?').run(id);
+    dropSignTokens(id);
     audit(req, 'utilizator șters', old.username);
     // fișierele la care era rândul acestei persoane trec la următorul semnatar, care trebuie anunțat
     notifyFiles(req, turns);
@@ -1422,10 +1446,21 @@ app.register(async (app) => {
       // ne-PDF, cu lanț dinainte de versiunea 2.0, se pot doar încărca, fără verificare.)
       if (isPdf(f.name)) {
         if (!isPdf(up.name) || !contentMatches(file, 'application/pdf')) throw fail(400, 'Versiunea semnată trebuie să fie tot un fișier PDF.');
-        const sigs = pdfsig.verifyPdf(await fs.promises.readFile(file), DATA_DIR);
+        const buf = await fs.promises.readFile(file);
+        const sigs = pdfsig.verifyPdf(buf, DATA_DIR);
         if (!sigs.length) throw fail(400, `„${up.name}” nu conține nicio semnătură electronică.`);
         const bad = sigs.find((x) => x.status === 'invalid');
         if (bad) throw fail(400, `„${up.name}” conține o semnătură nevalidă: ${bad.problems[0]}`);
+        // Versiunea nouă trebuie să pornească de la cea curentă: toate semnăturile de până acum rămân neatinse și se
+        // adaugă cel puțin una. Altfel semnatarul aflat la rând ar putea înlocui conținutul cu alt PDF (semnat de el
+        // însuși) sau ar putea retrimite versiunea anterioară, ușor modificată, fără să o semneze.
+        const current = db.prepare('SELECT stored FROM document_files WHERE source_id = ? ORDER BY id DESC LIMIT 1').get(fileId)?.stored || f.stored;
+        const before = pdfsig.signatureIds(await fs.promises.readFile(path.join(UPLOAD_DIR, current)).catch(() => Buffer.alloc(0)));
+        const after = new Set(pdfsig.signatureIds(buf));
+        if (before.some((x) => !after.has(x))) {
+          throw fail(400, `„${up.name}” nu păstrează semnăturile anterioare ale fișierului. Semnați versiunea curentă, descărcată din aplicație.`);
+        }
+        if (after.size <= before.length) throw fail(400, `„${up.name}” nu conține o semnătură nouă față de versiunea curentă.`);
       }
       // un fișier identic cu originalul sau cu versiunea semnată = descărcat și încărcat înapoi fără a fi semnat
       const hash = await fileHash(up.stored);
@@ -1465,7 +1500,7 @@ app.register(async (app) => {
     const f = originalFile.get(fileId);
     const turn = f && currentSigner(fileId);
     if (!turn || actorOf(turn) !== req.user.id) throw fail(403, 'Nu este rândul dvs. să semnați acest fișier.');
-    const reason = str((req.body || {}).reason, 2000);
+    const reason = text((req.body || {}).reason, 2000);
     if (reason.length < 5) throw fail(400, 'Explicați motivul refuzului (cel puțin câteva cuvinte).');
     if ((req.body || {}).confirm !== true) throw fail(400, 'Confirmați refuzul.');
     let removed = [];
@@ -1571,13 +1606,17 @@ app.register(async (app) => {
     const { data, saved } = multipart ? await readUploads(req) : { data: req.body, saved: [] };
     try {
       if (saved.length > 1) throw fail(400, 'Încărcați o singură versiune.');
-      const comment = str(data && data.comment, 2000);
+      const comment = text(data && data.comment, 2000);
       if (comment.length > MAX_COMMENT) throw fail(400, `Comentariul poate avea cel mult ${MAX_COMMENT} de caractere.`);
       const up = saved[0];
       if (up && informKind(up.name) !== kind) {
         throw fail(400, kind === 'word' ? 'Versiunea trebuie să fie tot un document Word (.docx, .doc, .odt, .rtf).' : 'Versiunea trebuie să fie tot un tabel Excel (.xlsx, .xls, .ods, .csv).');
       }
       if (!up && !comment) throw fail(400, 'Încărcați versiunea dvs. sau scrieți un comentariu.');
+      // oricine vede documentul poate contribui: o limită pe persoană și fișier împiedică umplerea discului
+      if (db.prepare('SELECT COUNT(*) AS n FROM file_contributions WHERE file_id = ? AND user_id = ?').get(fileId, req.user.id).n >= MAX_CONTRIBUTIONS) {
+        throw fail(400, `Cel mult ${MAX_CONTRIBUTIONS} contribuții de persoană la un fișier. Ștergeți una dintre cele anterioare.`);
+      }
       const id = lastId(
         db
           .prepare('INSERT INTO file_contributions (document_id, file_id, user_id, user_name, name, stored, size, comment) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
@@ -1788,7 +1827,7 @@ app.register(async (app) =>
   require('./mcp')(app, {
     db, fail, str, isId, sha, audit, UPLOAD_DIR, DATA_DIR, MAX_FILE, pdfsig, reminded,
     isBlocked, recordFail, mcpEnabled, localToday, accessClause, listDocuments, readDoc, createDocument, updateDocument,
-    currentSigner, docTurns, actorOf, notifySigners, markSeen, removeStored, BLOCKED_EXT,
+    currentSigner, docTurns, actorOf, notifySigners, markSeen, removeStored, BLOCKED_EXT, fileName,
   })
 );
 

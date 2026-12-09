@@ -51,6 +51,13 @@ npm start          # http://localhost:3080 (HOST defaults to 0.0.0.0)
 - Files are served through `sendStored()` (Range requests, content-checked inline types via `MAGIC`); uploads refuse
   `BLOCKED_EXT` (also in `mcp.js`).
 - New frequent lookups need an index (see the index block in `db.js`).
+- Single-line input goes through `str()` (drops tabs/line breaks), multi-line text (description, refusal reason,
+  comments) through `text()`, uploaded file names through `fileName()` (no path, no bidi controls, no trailing
+  dots/spaces), also in `mcp.js`.
+- A signed version must keep every signature of the current version and add one (`pdfsig.signatureIds`), so the
+  signer at turn cannot swap in another PDF or re-upload the previous one unsigned.
+- Parsing of uploaded content (`mcp.js` Office text) must stay linear: no `[\s\S]*?` / `[^>]+` regexes over
+  attacker-controlled XML; use `elements()` and keep the inflate budget.
 
 ## graphify
 

@@ -20,6 +20,8 @@ const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image
 
 // ---------- extragerea textului din fișierele Office (arhive ZIP cu XML) ----------
 // Cititor ZIP minimal: directorul central, apoi fiecare intrare (stocată sau comprimată „deflate”).
+// Cât text se poate dezarhiva în total dintr-un fișier: o arhivă „bombă” cu multe intrări nu trebuie să umple memoria.
+const MAX_INFLATED = 64 * 1024 * 1024;
 function zipEntries(buf) {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 65557); i--) {
@@ -42,15 +44,20 @@ function zipEntries(buf) {
     entries.set(name, { method, size, local });
     p += 46 + nameLen + buf.readUInt16LE(p + 30) + buf.readUInt16LE(p + 32);
   }
+  let budget = MAX_INFLATED;
   const read = (name) => {
     const e = entries.get(name);
     if (!e || buf.readUInt32LE(e.local) !== 0x04034b50) return null;
     const start = e.local + 30 + buf.readUInt16LE(e.local + 26) + buf.readUInt16LE(e.local + 28);
     const data = buf.subarray(start, start + e.size);
-    if (e.method === 0) return data.toString('utf8');
-    // limita de ieșire protejează serverul de arhivele „bombă”
-    if (e.method === 8) return zlib.inflateRawSync(data, { maxOutputLength: 64 * 1024 * 1024 }).toString('utf8');
-    return null;
+    let out;
+    if (e.method === 0) out = data;
+    // limita de ieșire (pentru tot fișierul, nu doar pentru o intrare) protejează serverul de arhivele „bombă”
+    else if (e.method === 8) out = zlib.inflateRawSync(data, { maxOutputLength: Math.max(1, budget) });
+    else return null;
+    budget -= out.length;
+    if (budget < 0) throw new Error('fișierul conține prea mult text');
+    return out.toString('utf8');
   };
   return { names: [...entries.keys()], read };
 }
@@ -62,34 +69,79 @@ const decodeXml = (s) =>
   );
 // caracterele imposibile (peste U+10FFFF) devin „�” în loc să arunce o eroare
 const codePoint = (n) => (Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : '\ufffd');
-const stripXml = (s) => decodeXml(s.replace(/<[^>]+>/g, ''));
+// „[^<>]” și nu „[^>]”: un „<” fără „>” nu mai face ca fiecare poziție să fie căutată până la sfârșitul textului
+const stripXml = (s) => decodeXml(s.replace(/<[^<>]*>/g, ''));
+// Elementele <tag …>…</tag> (sau <tag …/>), găsite cu indexOf: timp liniar și pentru un XML deteriorat sau construit
+// anume (o expresie cu „[\s\S]*?” ar reîncerca de la fiecare deschidere fără pereche până la sfârșitul textului).
+function* elements(s, tag) {
+  const open = '<' + tag;
+  const close = '</' + tag + '>';
+  let i = 0;
+  for (;;) {
+    const a = s.indexOf(open, i);
+    if (a < 0) return;
+    const ch = s[a + open.length] || '';
+    if (ch !== '>' && ch !== '/' && !/\s/.test(ch)) {
+      i = a + open.length;
+      continue;
+    }
+    const gt = s.indexOf('>', a);
+    if (gt < 0) return;
+    if (s[gt - 1] === '/') {
+      yield { attrs: s.slice(a + open.length, gt - 1), body: '' };
+      i = gt + 1;
+      continue;
+    }
+    const b = s.indexOf(close, gt);
+    if (b < 0) return;
+    yield { attrs: s.slice(a + open.length, gt), body: s.slice(gt + 1, b) };
+    i = b + close.length;
+  }
+}
+// Textul fără elementele <tag …>…</tag> (ex. transcrierile fonetice <rPh> din Excel).
+function dropElements(s, tag) {
+  const close = '</' + tag + '>';
+  let out = '';
+  let i = 0;
+  for (;;) {
+    const a = s.indexOf('<' + tag, i);
+    const b = a < 0 ? -1 : s.indexOf(close, a);
+    if (b < 0) break;
+    out += s.slice(i, a);
+    i = b + close.length;
+  }
+  return out + s.slice(i);
+}
+const MAX_COLUMNS = 16384; // Excel: coloanele A…XFD
 const natural = (a, b) => a.localeCompare(b, undefined, { numeric: true });
 
 function docxText(zip) {
   const xml = zip.read('word/document.xml');
   if (xml === null) throw new Error('documentul Word nu conține word/document.xml');
-  return stripXml(xml.replace(/<w:tab\/>/g, '\t').replace(/<w:br[^>]*\/>/g, '\n').replace(/<\/w:p>/g, '\n'));
+  return stripXml(xml.replace(/<w:tab\/>/g, '\t').replace(/<w:br[^<>]*\/>/g,'\n').replace(/<\/w:p>/g, '\n'));
 }
 function pptxText(zip) {
   const slides = zip.names.filter((n) => /^ppt\/slides\/slide\d+\.xml$/.test(n)).sort(natural);
-  return slides.map((n, i) => `--- Diapozitivul ${i + 1} ---\n` + stripXml(zip.read(n).replace(/<\/a:p>/g, '\n'))).join('\n');
+  return slides.map((n, i) => `--- Diapozitivul ${i + 1} ---\n` + stripXml((zip.read(n) || '').replace(/<\/a:p>/g, '\n'))).join('\n');
 }
 function xlsxText(zip) {
   const shared = [];
   const sst = zip.read('xl/sharedStrings.xml');
-  if (sst) for (const m of sst.matchAll(/<si>([\s\S]*?)<\/si>/g)) shared.push(stripXml(m[1].replace(/<rPh[\s\S]*?<\/rPh>/g, '')));
+  if (sst) for (const si of elements(sst, 'si')) shared.push(stripXml(dropElements(si.body, 'rPh')));
   const sheets = zip.names.filter((n) => /^xl\/worksheets\/sheet\d+\.xml$/.test(n)).sort(natural);
   const out = [];
   sheets.forEach((n, i) => {
     out.push(`--- Foaia ${i + 1} ---`);
-    for (const row of zip.read(n).matchAll(/<row[^>]*>([\s\S]*?)<\/row>/g)) {
+    for (const row of elements(zip.read(n) || '', 'row')) {
       const cells = [];
-      for (const c of row[1].matchAll(/<c([^>]*?)(?:\/>|>([\s\S]*?)<\/c>)/g)) {
-        const attrs = c[1];
-        const body = c[2] || '';
-        const ref = (attrs.match(/r="([A-Z]+)\d+"/) || [])[1];
+      for (const { attrs, body } of elements(row.body, 'c')) {
+        const ref = (attrs.match(/r="([A-Z]{1,3})\d+"/) || [])[1];
         const col = ref ? [...ref].reduce((a, ch) => a * 26 + ch.charCodeAt(0) - 64, 0) - 1 : cells.length;
-        const v = (body.match(/<v>([\s\S]*?)<\/v>/) || [])[1];
+        // o referință de coloană falsă nu trebuie să producă un rând cu milioane de celule goale
+        if (col >= MAX_COLUMNS) continue;
+        const vs = body.indexOf('<v>');
+        const ve = vs < 0 ? -1 : body.indexOf('</v>', vs);
+        const v = ve < 0 ? undefined : body.slice(vs + 3, ve);
         let val = '';
         if (/t="s"/.test(attrs)) val = shared[Number(v)] ?? '';
         else if (/t="inlineStr"/.test(attrs)) val = stripXml(body);
@@ -194,7 +246,7 @@ module.exports = function registerMcp(app, h) {
     }
     return out;
   }
-  const fileNames = (list) => (Array.isArray(list) ? list.map((f) => str(path.basename(String(f?.name ?? '')), 200)) : []);
+  const fileNames = (list) => (Array.isArray(list) ? list.map((f) => h.fileName(f?.name)) : []);
   function getDoc(req, id) {
     const d = isId(id) ? h.listDocuments(req.user, id)[0] : null;
     if (!d) throw fail(404, `Documentul #${id} nu a fost găsit sau nu aveți acces la el.`);
@@ -218,7 +270,7 @@ module.exports = function registerMcp(app, h) {
     const saved = [];
     try {
       for (const f of list) {
-        const name = str(path.basename(String(f?.name ?? '')), 200);
+        const name = h.fileName(f?.name);
         if (!name) throw fail(400, 'Fiecare fișier are nevoie de un nume (cu extensie, ex. „raport.docx”).');
         // aceleași tipuri interzise ca la încărcarea din pagină (programe și scripturi)
         if (h.BLOCKED_EXT.has(path.extname(name).toLowerCase())) throw fail(400, `Fișierele de tip ${path.extname(name).toLowerCase()} (programe și scripturi) nu se pot încărca.`);
