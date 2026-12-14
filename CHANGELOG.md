@@ -4,6 +4,13 @@ Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Ve
 
 ## [Nelansat]
 
+## [2.0.2] - 2026-12-14
+
+### Adăugat
+- **Versiuni pe GitHub.** O etichetă `vX.Y.Z` publică automat versiunea, cu notele din acest jurnal și codul sursă
+  (`ecancelarie-vX.Y.Z.tar.gz`). README-ul are acum legătura „Descărcați ultima versiune” și insignele de versiune,
+  descărcări și build (cu numele nou al depozitului, `ecancelarie`).
+
 ## [2.0.1] - 2026-12-07
 
 ### Corectat

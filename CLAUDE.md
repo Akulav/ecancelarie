@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-Notes for working on **e-Management ANSC** (repo `document-manager`), an internal document-management web app for
+Notes for working on **e-Management ANSC** (repo `ecancelarie`, formerly `document-manager`), an internal document-management web app for
 the Agenția Națională pentru Soluționarea Contestațiilor, made by Akulav. Runs on the internal network: no telemetry,
 no CDN, no build step. **The UI, README, audit messages and code comments are in Romanian; keep them that way.**
 
@@ -17,6 +17,13 @@ npm start          # http://localhost:3080 (HOST defaults to 0.0.0.0)
 - For testing, use a throwaway `DATA_DIR` and another `PORT`. **Never touch the real `data/` folder.**
 - There is no automated test suite; CI (`.github/workflows/ci.yml`) runs `npm ci` and syntax checks.
   Verify changes by running the server against a scratch `DATA_DIR` and using the UI.
+
+## Release
+
+Note changes under `## [Nelansat]` in `CHANGELOG.md`; for a release turn it into `## [X.Y.Z] - date`, set the same
+version in `package.json` (+ `package-lock.json`), commit, then push a `vX.Y.Z` tag. `.github/workflows/release.yml`
+reruns the CI checks, verifies tag = `package.json`, takes the notes from CHANGELOG and publishes the release with
+the source tarball (`git archive`, so `data/` and `node_modules/` are never in it). Like github.com/Akulav/auto-node.
 
 ## Layout
 

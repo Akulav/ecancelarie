@@ -8,13 +8,19 @@
 
 O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără pas de build.
 
-[![CI](https://img.shields.io/github/actions/workflow/status/Akulav/document-manager/ci.yml?branch=main&style=for-the-badge&label=ci)](https://github.com/Akulav/document-manager/actions/workflows/ci.yml)
-![Version](https://img.shields.io/github/package-json/v/Akulav/document-manager?style=for-the-badge&label=versiune&color=e5383b)
+[![Release](https://img.shields.io/github/v/release/Akulav/ecancelarie?style=for-the-badge&label=versiune)](https://github.com/Akulav/ecancelarie/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Akulav/ecancelarie/total?style=for-the-badge&label=desc%C4%83rc%C4%83ri)](https://github.com/Akulav/ecancelarie/releases)
+[![Build](https://img.shields.io/github/actions/workflow/status/Akulav/ecancelarie/ci.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/ecancelarie/actions/workflows/ci.yml)
 
 ![Node.js](https://img.shields.io/badge/Node.js-22.13+-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)
 ![Fastify](https://img.shields.io/badge/server-Fastify-000000?style=flat-square&logo=fastify&logoColor=white)
 ![Vue](https://img.shields.io/badge/UI-Vue%203-4FC08D?style=flat-square&logo=vuedotjs&logoColor=white)
 ![SQLite](https://img.shields.io/badge/DB-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)
+![License](https://img.shields.io/badge/licen%C8%9B%C4%83-source--available-5c6270?style=flat-square)
+
+[Funcții](#-funcții) · [Pornire](#-pornire) · [Asistenți AI](#-asistenți-ai-mcp) · [Unde sunt datele](#-unde-sunt-datele) · [Documentație](#-documentație)
+
+**[⬇ Descărcați ultima versiune](https://github.com/Akulav/ecancelarie/releases/latest)**
 
 </div>
 
@@ -91,7 +97,8 @@ O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără
 
 ## 🚀 Pornire
 
-Necesită [Node.js](https://nodejs.org) **22.13 sau mai nou**.
+Necesită [Node.js](https://nodejs.org) **22.13 sau mai nou**. Descărcați `ecancelarie-vX.Y.Z.tar.gz` din
+[ultima versiune](https://github.com/Akulav/ecancelarie/releases/latest) (sau clonați depozitul), dezarhivați și rulați:
 
 ```bash
 npm install
@@ -106,6 +113,9 @@ La pornire, serverul șterge folderele temporare rămase de la un import întrer
 lipsesc sau nu aparțin niciunui document. La oprire (Ctrl+C / SIGTERM) termină cererile în curs și închide baza de date.
 
 ### Actualizare
+
+Din arhiva unei versiuni noi: opriți serverul, dezarhivați peste folderul aplicației (folderul `data/` nu face parte
+din arhivă, deci rămâne neatins), apoi `npm install`. Dintr-o clonă git:
 
 ```bash
 git pull
@@ -209,12 +219,22 @@ De asigurat la instalare:
 `package-lock.json`, verifică sintaxa fiecărui fișier sursă și pornește serverul pe un folder de date gol, verificând
 că pagina, scripturile și API-ul răspund.
 
+### Publicarea unei versiuni
+
+1. Notați modificările sub `## [Nelansat]` în [CHANGELOG.md](CHANGELOG.md), apoi transformați secțiunea în
+   `## [X.Y.Z] - data` și puneți aceeași versiune în `package.json` (`npm version X.Y.Z --no-git-tag-version`).
+2. Faceți commit, apoi împingeți o etichetă `vX.Y.Z` (`git tag vX.Y.Z && git push origin main vX.Y.Z`).
+3. [`.github/workflows/release.yml`](.github/workflows/release.yml) rulează verificările, confirmă că eticheta
+   corespunde cu `package.json`, ia notele din CHANGELOG și publică versiunea pe GitHub cu codul sursă
+   `ecancelarie-vX.Y.Z.tar.gz` (doar fișierele din git, fără `data/` și `node_modules/`).
+
 </details>
 
 ## 📚 Documentație
 
 - [docs/ARHITECTURA.md](docs/ARHITECTURA.md): cum este construită aplicația, regulile de acces, semnarea și copiile de rezervă
 - [CHANGELOG.md](CHANGELOG.md): ce s-a schimbat în fiecare versiune
+- [Versiuni](https://github.com/Akulav/ecancelarie/releases): codul sursă al fiecărei versiuni publicate
 - [CLAUDE.md](CLAUDE.md): note și reguli pentru lucrul la cod
 
 ## 🙏 Mulțumiri

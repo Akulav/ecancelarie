@@ -1,6 +1,6 @@
 # Checks the web app on every push and PR: dependencies install from the lockfile, every source file parses,
 # and the server starts on an empty data folder and serves the page, the scripts and the API.
-# document-manager is a web app run with Node.js (npm start): there are no binaries or releases.
+# ecancelarie is a web app run with Node.js (npm start): no binaries. A vX.Y.Z tag publishes the source (release.yml).
 
 name: CI
 

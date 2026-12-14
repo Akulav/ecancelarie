@@ -1,0 +1,59 @@
+# Publică o versiune pe GitHub: împingeți o etichetă ca v2.0.2 (aceeași versiune ca în package.json).
+# Rulează aceleași verificări ca CI, ia notele din secțiunea versiunii din CHANGELOG.md și atașează codul sursă
+# (ecancelarie-vX.Y.Z.tar.gz, doar fișierele din git). Aplicația rulează din sursă (npm install, npm start):
+# nu există binare de construit.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24"
+          cache: npm
+      - run: npm ci
+
+      - name: Every source file parses
+        run: |
+          for f in src/*.js scripts/*.js; do node --check "$f"; done
+          node --input-type=module --check < public/app.js
+
+      - name: The server starts and serves the app
+        run: |
+          export DATA_DIR="$RUNNER_TEMP/data" PORT=3080
+          node src/server.js > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://localhost:3080/ > /dev/null && break; sleep 1; done
+          curl -sf http://localhost:3080/ | grep -q "e-Management ANSC"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3080/api/me)" != "500"
+
+      - name: The tag matches package.json
+        run: |
+          v=$(node -p "require('./package.json').version")
+          [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "::error::Tag ${GITHUB_REF_NAME} != package.json v$v"; exit 1; }
+
+      - name: Release notes from CHANGELOG.md
+        run: |
+          awk "/^## \[${GITHUB_REF_NAME#v}\]/{f=1;next} /^## \[/{f=0} f" CHANGELOG.md > notes.md
+          [ -s notes.md ] || echo "Vezi CHANGELOG.md" > notes.md
+
+      - name: Source tarball
+        run: |
+          mkdir -p dist
+          git archive --format=tar.gz --prefix="ecancelarie-${GITHUB_REF_NAME}/" -o "dist/ecancelarie-${GITHUB_REF_NAME}.tar.gz" "$GITHUB_REF_NAME"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/*.tar.gz --title "e-Management ANSC $GITHUB_REF_NAME" --notes-file notes.md
