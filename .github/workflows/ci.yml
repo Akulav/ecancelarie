@@ -1,7 +1,5 @@
-# Checks the web app on every push and PR: dependencies install from the lockfile, every source file parses,
-# and the server starts on an empty data folder and serves the page, the scripts and the API.
-# ecancelarie is a web app run with Node.js (npm start): no binaries. A vX.Y.Z tag publishes the source (release.yml).
-
+# CI: basic checks on every push to main and every pull request; release.yml runs them again before a release.
+# "Version" is the same in every Akulav web-app repository (docs/RELEASING.md); "Checks" is this project's own.
 name: CI
 
 on:
@@ -9,19 +7,34 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  workflow_call:
 
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  check:
-    name: Install, parse and start
+  version:
+    name: Version
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - name: The version file and CHANGELOG.md agree
+        run: bash .github/scripts/version.sh
+
+  checks:
+    name: Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
-          node-version: "24"
+          node-version: 24
           cache: npm
       - run: npm ci
       - name: Every source file parses
@@ -36,5 +49,5 @@ jobs:
           curl -sf http://localhost:3080/ | grep -q "e-Management ANSC"
           curl -sf http://localhost:3080/app.js > /dev/null
           curl -sf http://localhost:3080/vendor/vue.js > /dev/null
-          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3080/api/me)" != "500"
+          test "$(curl -s -o /dev/null -w '%{http_code}' http://localhost:3080/api/me)" = "401"
           cat server.log

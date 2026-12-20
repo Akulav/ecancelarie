@@ -1,8 +1,22 @@
 # Jurnalul modificărilor
 
-Modificările importante din e-Management ANSC. Versiunile urmează [Semantic Versioning](https://semver.org/).
+Modificările importante din e-Management ANSC. Formatul urmează [Keep a Changelog](https://keepachangelog.com/), iar versiunile [Semantic Versioning](https://semver.org/) (vezi [docs/RELEASING.md](docs/RELEASING.md)).
 
 ## [Nelansat]
+
+## [2.0.3] - 2026-12-21
+
+Doar documentație și publicarea versiunilor: aplicația nu se schimbă.
+
+### Adăugat
+
+- [docs/API.md](docs/API.md): toate rutele `/api/*` și uneltele MCP, ce face fiecare, cum și de ce, cu rolurile cerute.
+
+### Modificat
+
+- Versiunile urmează convenția comună tuturor aplicațiilor web Akulav ([docs/RELEASING.md](docs/RELEASING.md)): un tag `vX.Y.Z` rulează din nou verificările, compară tagul cu `package.json`, ia notele din acest fișier și publică arhivele cu codul sursă (.zip, .tar.gz) împreună cu `ecancelarie-X.Y.Z-SHA256SUMS.txt`.
+- CI (`ci.yml`) are aceleași două joburi ca peste tot: **Version** (`package.json` și acest fișier au aceeași versiune) și **Checks** (`npm ci`, sintaxa, pornirea serverului, `/api/me` cere autentificare).
+- README în formatul comun (insigne, link de descărcare, lista documentației).
 
 ## [2.0.2] - 2026-12-14
 

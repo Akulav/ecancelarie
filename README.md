@@ -8,8 +8,8 @@
 
 O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără pas de build.
 
-[![Release](https://img.shields.io/github/v/release/Akulav/ecancelarie?style=for-the-badge&label=versiune)](https://github.com/Akulav/ecancelarie/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/Akulav/ecancelarie/total?style=for-the-badge&label=desc%C4%83rc%C4%83ri)](https://github.com/Akulav/ecancelarie/releases)
+[![Versiune](https://img.shields.io/github/package-json/v/Akulav/ecancelarie?style=for-the-badge&label=versiune&color=1d4e89)](CHANGELOG.md)
+[![Commits](https://img.shields.io/github/last-commit/Akulav/ecancelarie/main?style=for-the-badge&label=actualizat)](https://github.com/Akulav/ecancelarie/commits/main)
 [![Build](https://img.shields.io/github/actions/workflow/status/Akulav/ecancelarie/ci.yml?branch=main&style=for-the-badge&label=build)](https://github.com/Akulav/ecancelarie/actions/workflows/ci.yml)
 
 ![Node.js](https://img.shields.io/badge/Node.js-22.13+-5FA04E?style=flat-square&logo=nodedotjs&logoColor=white)
@@ -18,9 +18,11 @@ O aplicație web pentru rețeaua internă. Fără telemetrie. Fără CDN. Fără
 ![SQLite](https://img.shields.io/badge/DB-SQLite-003B57?style=flat-square&logo=sqlite&logoColor=white)
 ![License](https://img.shields.io/badge/licen%C8%9B%C4%83-source--available-5c6270?style=flat-square)
 
-[Funcții](#-funcții) · [Pornire](#-pornire) · [Asistenți AI](#-asistenți-ai-mcp) · [Unde sunt datele](#-unde-sunt-datele) · [Documentație](#-documentație)
+[Funcții](#-funcții) · [Pornire](#-pornire) · [Asistenți AI](#-asistenți-ai-mcp) · [Unde sunt datele](#-unde-sunt-datele) · [Securitate](#-securitate) · [Documentație](#-documentație)
 
-**[⬇ Descărcați ultima versiune](https://github.com/Akulav/ecancelarie/releases/latest)**
+### [⬇ Descărcați ultima versiune](https://github.com/Akulav/ecancelarie/releases/latest)
+
+<sub>Fiecare versiune este o <a href="https://github.com/Akulav/ecancelarie/releases">versiune GitHub</a> cu arhivele codului sursă (.zip, .tar.gz) și sumele lor de control SHA-256.</sub>
 
 </div>
 
@@ -215,26 +217,32 @@ De asigurat la instalare:
 
 ### Verificări automate
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) rulează la fiecare push: instalează dependențele din
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) rulează la fiecare push și pull request: verifică versiunea
+(`package.json` și CHANGELOG.md coincid, `bash .github/scripts/version.sh`), instalează dependențele din
 `package-lock.json`, verifică sintaxa fiecărui fișier sursă și pornește serverul pe un folder de date gol, verificând
 că pagina, scripturile și API-ul răspund.
 
 ### Publicarea unei versiuni
 
+Convenția este aceeași în toate aplicațiile web Akulav ([docs/RELEASING.md](docs/RELEASING.md)):
+
 1. Notați modificările sub `## [Nelansat]` în [CHANGELOG.md](CHANGELOG.md), apoi transformați secțiunea în
-   `## [X.Y.Z] - data` și puneți aceeași versiune în `package.json` (`npm version X.Y.Z --no-git-tag-version`).
-2. Faceți commit, apoi împingeți o etichetă `vX.Y.Z` (`git tag vX.Y.Z && git push origin main vX.Y.Z`).
-3. [`.github/workflows/release.yml`](.github/workflows/release.yml) rulează verificările, confirmă că eticheta
-   corespunde cu `package.json`, ia notele din CHANGELOG și publică versiunea pe GitHub cu codul sursă
-   `ecancelarie-vX.Y.Z.tar.gz` (doar fișierele din git, fără `data/` și `node_modules/`).
+   `## [X.Y.Z] - AAAA-LL-ZZ` și puneți aceeași versiune în `package.json` (`npm version X.Y.Z --no-git-tag-version`).
+2. Verificați: `bash .github/scripts/version.sh` afișează versiunea sau spune ce nu coincide.
+3. Faceți commit (`vX.Y.Z: …`), apoi împingeți o etichetă `vX.Y.Z` (`git tag vX.Y.Z && git push origin main vX.Y.Z`).
+4. [`.github/workflows/release.yml`](.github/workflows/release.yml) rulează din nou verificările, confirmă că eticheta
+   corespunde cu `package.json`, ia notele din CHANGELOG și publică versiunea pe GitHub cu arhivele codului sursă
+   (.zip, .tar.gz; doar fișierele din git, fără `data/` și `node_modules/`) și `ecancelarie-X.Y.Z-SHA256SUMS.txt`.
 
 </details>
 
 ## 📚 Documentație
 
 - [docs/ARHITECTURA.md](docs/ARHITECTURA.md): cum este construită aplicația, regulile de acces, semnarea și copiile de rezervă
+- [docs/API.md](docs/API.md): referința completă a API-ului, fiecare rută cu datele primite, răspunsul și erorile, ce face, cum și de ce, inclusiv serverul MCP
+- [docs/RELEASING.md](docs/RELEASING.md): versiunile, jurnalul modificărilor și cum o etichetă devine o versiune GitHub cu sume de control
 - [CHANGELOG.md](CHANGELOG.md): ce s-a schimbat în fiecare versiune
-- [Versiuni](https://github.com/Akulav/ecancelarie/releases): codul sursă al fiecărei versiuni publicate
+- [Versiuni](https://github.com/Akulav/ecancelarie/releases): codul sursă al fiecărei versiuni publicate, cu sumele de control SHA-256
 - [CLAUDE.md](CLAUDE.md): note și reguli pentru lucrul la cod
 
 ## 🙏 Mulțumiri

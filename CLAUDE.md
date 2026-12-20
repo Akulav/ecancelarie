@@ -20,10 +20,13 @@ npm start          # http://localhost:3080 (HOST defaults to 0.0.0.0)
 
 ## Release
 
-Note changes under `## [Nelansat]` in `CHANGELOG.md`; for a release turn it into `## [X.Y.Z] - date`, set the same
-version in `package.json` (+ `package-lock.json`), commit, then push a `vX.Y.Z` tag. `.github/workflows/release.yml`
-reruns the CI checks, verifies tag = `package.json`, takes the notes from CHANGELOG and publishes the release with
-the source tarball (`git archive`, so `data/` and `node_modules/` are never in it). Like github.com/Akulav/auto-node.
+Note changes under `## [Nelansat]` in `CHANGELOG.md`; for a release turn it into `## [X.Y.Z] - YYYY-MM-DD`, set the
+same version in `package.json` (+ `package-lock.json`), check with `bash .github/scripts/version.sh`, commit as
+`vX.Y.Z: <rezumat>`, then push a `vX.Y.Z` tag. `.github/workflows/release.yml` reruns the CI checks, verifies
+tag = `package.json`, takes the notes from CHANGELOG and publishes the release with GitHub's source archives
+(only git-tracked files, so `data/` and `node_modules/` are never in them) plus `ecancelarie-X.Y.Z-SHA256SUMS.txt`.
+The convention is shared by every Akulav web app: `docs/RELEASING.md`. Keep `docs/API.md` in step with every route
+or MCP tool you add or change.
 
 ## Layout
 
