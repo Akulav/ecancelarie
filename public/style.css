@@ -536,6 +536,19 @@ tr.off td { color: var(--muted); }
 .modal.wide { max-width: 720px; }
 /* formularul de document: aproape toată lățimea ferestrei, ca etichetele multe să încapă pe ecran */
 .modal.xl { max-width: min(2000px, calc(100vw - 64px)); }
+/* aceeași înălțime la toți pașii: aproape tot ecranul, antetul și butoanele fixe, conținutul se derulează în interior */
+.overlay:has(> .modal.xl) { padding: 32px; place-items: center; }
+.modal.xl { height: calc(100vh - 64px); height: calc(100dvh - 64px); display: flex; flex-direction: column; }
+.modal.xl > .modal-body { flex: 1; min-height: 0; overflow: auto; display: flex; flex-direction: column; }
+.modal.xl .wizard { flex: 1 0 auto; }
+.modal.xl .step-pane { flex: 1 0 auto; display: flex; flex-direction: column; min-height: 0; }
+/* fiecare pas își întinde conținutul pe toată înălțimea */
+.modal.xl .step-pane > .fgrid4 { flex: 1 0 auto; grid-template-rows: auto auto 1fr; }
+.modal.xl .step-pane > .fgrid4 > .field:last-child { display: flex; flex-direction: column; }
+.modal.xl .step-pane > .fgrid4 > .field:last-child textarea { flex: 1; min-height: 120px; resize: none; }
+.modal.xl .step-pane > .drop.big { flex: 1 0 200px; justify-content: center; }
+.modal.xl .step-pane > .fgrid2, .modal.xl .step-pane > .sign-step { flex: 1 0 auto; align-items: stretch; }
+.modal.xl .step-pane > .review-grid { flex: 1 0 auto; grid-auto-rows: 1fr; }
 .section-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); margin-bottom: 8px; }
 .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; background: var(--xb-fafbfc); }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }

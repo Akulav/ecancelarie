@@ -4,6 +4,12 @@ Modificările importante din e-Management ANSC. Formatul urmează [Keep a Change
 
 ## [Nelansat]
 
+## [2.0.7] - 2026-12-21
+
+### Modificat
+
+- **Document nou / Modifică documentul:** fereastra are aceeași înălțime la toți pașii, aproape tot ecranul (cu o margine de 32 px sus și jos), așa că nu mai sare de la un pas la altul. Antetul cu pașii și butoanele „Înapoi” / „Înainte” stau pe loc, iar conținutul lung (de ex. multe etichete) se derulează în interior. Fiecare pas își umple înălțimea: descrierea se lungește, zona de tragere a fișierelor ocupă spațiul liber (și se micșorează când lista de fișiere crește), panourile de la etichete și semnare au aceeași înălțime, iar cele patru carduri de la verificare împart ecranul în mod egal.
+
 ## [2.0.6] - 2026-12-21
 
 ### Corectat
