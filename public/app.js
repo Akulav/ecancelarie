@@ -821,7 +821,7 @@ const DocForm = {
           </template>
 
           <!-- 3. etichete și acces -->
-          <div v-else-if="step === 2" class="fgrid2">
+          <div v-else-if="step === 2" class="fgrid2 tags-wide">
             <section class="fsec">
               <div class="fsec-head"><span class="fnum"><Icon name="tag" /></span><div><h3>Etichete</h3><p>Ajută la găsirea documentului în listă</p></div><span v-if="form.tagIds.length" class="pill">{{ form.tagIds.length }}</span></div>
               <div v-if="!store.categories.length" class="muted small">Administratorul nu a definit încă nicio categorie.</div>
@@ -3162,17 +3162,18 @@ const SettingsView = {
         </div>
       </div>
       <div class="settings-grid">
+        <!-- trei coloane egale: e-mailul, apoi asistenții AI + testul, apoi copia de rezervă -->
         <form v-if="f" class="card panel" @submit.prevent="save">
           <div class="panel-head">
             <h2>E-mail (SMTP)</h2>
             <span class="pill" :class="f.smtp_host ? 'green' : 'gray'">{{ f.smtp_host ? 'Activ' : 'Dezactivat' }}</span>
           </div>
           <p class="muted small">Setările sunt păstrate în baza de date și rămân la actualizarea aplicației. Lăsați serverul gol pentru a dezactiva e-mailurile.</p>
+          <label class="field"><span>Server SMTP</span><input v-model="f.smtp_host" maxlength="200" placeholder="ex. mail.ansc.md" /></label>
           <div class="row">
-            <label class="field grow2"><span>Server SMTP</span><input v-model="f.smtp_host" maxlength="200" placeholder="ex. mail.ansc.md" /></label>
             <label class="field"><span>Port</span><input v-model="f.smtp_port" inputmode="numeric" maxlength="5" placeholder="587" /></label>
             <label class="field"><span>Securitate</span>
-              <select v-model="f.smtp_secure"><option value="">STARTTLS / automat</option><option value="tls">TLS direct (465)</option></select>
+              <select v-model="f.smtp_secure"><option value="">STARTTLS (auto)</option><option value="tls">TLS direct (465)</option></select>
             </label>
           </div>
           <div class="row">
@@ -3182,39 +3183,42 @@ const SettingsView = {
             </label>
           </div>
           <label v-if="f.has_password" class="check pull-up"><input type="checkbox" v-model="f.clear_password" /> Șterge parola salvată</label>
-          <div class="row">
-            <label class="field"><span>Expeditor</span><input v-model="f.smtp_from" maxlength="200" placeholder="e-Management ANSC <notificari@ansc.md>" /></label>
-            <label class="field"><span>Adresa aplicației (linkuri în e-mailuri)</span><input v-model="f.app_url" maxlength="200" placeholder="ex. https://documente.ansc.md" /></label>
-          </div>
+          <label class="field"><span>Expeditor</span><input v-model="f.smtp_from" maxlength="200" placeholder="e-Management ANSC <notificari@ansc.md>" /></label>
+          <label class="field"><span>Adresa aplicației <span class="opt">(pentru linkurile din e-mailuri)</span></span><input v-model="f.app_url" maxlength="200" placeholder="ex. https://documente.ansc.md" /></label>
           <p v-if="!f.app_url" class="muted small hint">Recomandat: completați adresa. Până atunci, e-mailurile folosesc adresa la care un administrator a deschis ultima dată aplicația.</p>
           <div class="panel-foot">
             <button class="btn primary" :disabled="busy">Salvează setările</button>
           </div>
-          <div class="test-box">
-            <div><b>Verificare</b> <span class="muted small">— salvați setările, apoi trimiteți un e-mail de test.</span></div>
-            <div class="addrow">
-              <input v-model="testTo" type="email" placeholder="adresa@exemplu.md" aria-label="Adresa pentru e-mailul de test" />
-              <button type="button" class="btn" :disabled="busy || !testTo || !f.smtp_host" @click="test">Trimite test</button>
-            </div>
-          </div>
         </form>
         <div v-else class="card panel boot-panel"><span class="spinner"></span></div>
-        <!-- coloana din mijloc: asistenții AI -->
-        <div v-if="f" class="settings-col stack">
-        <form class="card panel" @submit.prevent="save">
-          <div class="panel-head">
-            <h2>Asistenți AI (MCP)</h2>
-            <span class="pill" :class="f.mcp_enabled ? 'green' : 'gray'">{{ f.mcp_enabled ? 'Permis' : 'Oprit' }}</span>
-          </div>
-          <p class="muted small">
-            Prin jetoane personale (butonul „Asistent AI”), un asistent precum Claude lucrează în numele angajatului, cu aceleași drepturi.
-            Nu poate semna sau șterge; acțiunile apar în jurnal cu [AI]. Oprirea blochează imediat toate jetoanele.
-          </p>
-          <div class="panel-foot">
-            <label class="check grow"><input type="checkbox" v-model="f.mcp_enabled" /> Permite accesul asistenților AI</label>
-            <button class="btn primary" :disabled="busy">Salvează</button>
-          </div>
-        </form>
+        <div v-if="f" class="settings-col">
+          <form class="card panel" @submit.prevent="save">
+            <div class="panel-head">
+              <h2>Asistenți AI (MCP)</h2>
+              <span class="pill" :class="f.mcp_enabled ? 'green' : 'gray'">{{ f.mcp_enabled ? 'Permis' : 'Oprit' }}</span>
+            </div>
+            <p class="muted small">
+              Prin jetoane personale (butonul „Asistent AI”), un asistent precum Claude lucrează în numele angajatului, cu aceleași drepturi.
+              Nu poate semna sau șterge; acțiunile apar în jurnal cu [AI]. Oprirea blochează imediat toate jetoanele.
+            </p>
+            <label class="check"><input type="checkbox" v-model="f.mcp_enabled" /> Permite accesul asistenților AI</label>
+            <div class="panel-foot">
+              <button class="btn primary" :disabled="busy">Salvează</button>
+            </div>
+          </form>
+          <section class="card panel">
+            <div class="panel-head">
+              <h2>E-mail de test</h2>
+              <span class="pill">Verificare</span>
+            </div>
+            <p class="muted small">Salvați întâi setările SMTP, apoi trimiteți un e-mail de test pentru a verifica serverul, contul și expeditorul.</p>
+            <div class="panel-foot">
+              <div class="addrow grow">
+                <input v-model="testTo" type="email" placeholder="adresa@exemplu.md" aria-label="Adresa pentru e-mailul de test" />
+                <button type="button" class="btn" :disabled="busy || !testTo || !f.smtp_host" @click="test">Trimite test</button>
+              </div>
+            </div>
+          </section>
         </div>
         <div class="settings-col"><BackupView /></div>
       </div>

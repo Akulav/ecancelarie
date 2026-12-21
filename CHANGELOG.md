@@ -4,6 +4,17 @@ Modificările importante din e-Management ANSC. Formatul urmează [Keep a Change
 
 ## [Nelansat]
 
+## [2.0.4] - 2026-12-21
+
+### Modificat
+
+- **Document nou / Modifică documentul:** fereastra este puțin mai lată (1260 px în loc de 1080 px), iar la pasul „Etichete și acces” etichetele primesc trei cincimi din lățime, ca listele lungi de etichete să ocupe mai puține rânduri.
+- **Setări:** trei coloane egale și simetrice: e-mailul (SMTP), apoi asistenții AI și e-mailul de test, apoi exportul și importul. Panourile din fiecare rând au aceeași înălțime, iar butoanele stau la baza fiecăruia. Câmpurile SMTP nu se mai înghesuie: serverul, expeditorul și adresa aplicației au rândul lor, „Securitate” nu mai este tăiat, iar verificarea prin e-mail de test are propriul panou.
+
+### Securitate
+
+- Dependența indirectă `minimatch` (prin `@fastify/static` → `glob`) actualizată la 11.0.20, pentru avertismentele GHSA-cf2h-pxjq-68xw, GHSA-c859-jr93-m5j4 și GHSA-hqmv-qgp3-jx75.
+
 ## [2.0.3] - 2026-12-21
 
 Doar documentație și publicarea versiunilor: aplicația nu se schimbă.

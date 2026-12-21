@@ -534,7 +534,8 @@ tr.off td { color: var(--muted); }
 .overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); display: grid; place-items: start center; padding: 40px 16px; overflow: auto; z-index: 50; }
 .modal { background: var(--xb-ffffff); border-radius: 14px; width: 100%; max-width: 560px; box-shadow: 0 20px 50px rgba(16,24,40,.25); }
 .modal.wide { max-width: 720px; }
-.modal.xl { max-width: 1080px; }
+/* formularul de document: mai lat, ca etichetele multe să încapă pe mai puține rânduri */
+.modal.xl { max-width: 1260px; }
 .section-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); margin-bottom: 8px; }
 .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; background: var(--xb-fafbfc); }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
@@ -673,11 +674,9 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 /* ---------- setări + copie de rezervă: o singură pagină, fără derulare ---------- */
 .page.fit { height: calc(100vh - 58px); padding-bottom: 24px; display: flex; flex-direction: column; }
 .settings-page { flex: 1; min-height: 0; display: flex; flex-direction: column; width: 100%; max-width: 1400px; margin: 0 auto; }
-/* trei coloane: e-mail, asistenții AI, copia de rezervă */
-.settings-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr) minmax(0, 1fr); gap: 20px; align-content: center; }
+/* trei coloane egale: e-mail | asistenții AI + test | export + import; toate panourile au aceeași înălțime */
+.settings-grid { flex: 1; min-height: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-content: start; align-items: stretch; margin-top: 8px; }
 .settings-col { display: grid; gap: 20px; grid-template-rows: 1fr 1fr; min-height: 0; }
-/* coloana din mijloc: panoul asistenților AI */
-.settings-col.stack { grid-template-rows: 1fr auto; }
 .panel-foot .grow { flex: 1; }
 .panel { padding: 18px 20px; display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .panel > p { margin: 0 0 6px; }
@@ -690,8 +689,6 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 .pill.gray { background: var(--xb-eef0f3); color: var(--muted); }
 .pill.red { background: var(--xb-fef3f2); color: var(--danger); }
 .danger-panel { border-top: 3px solid var(--danger); }
-.test-box { margin-top: 12px; padding: 12px 14px; border-radius: 10px; background: var(--xb-f6f8fb); border: 1px solid var(--border); }
-.test-box .addrow { margin-top: 8px; }
 .filepick { position: relative; display: flex; align-items: center; gap: 10px; border: 2px dashed var(--border); border-radius: 10px; padding: 12px 14px; cursor: pointer; color: var(--muted); background: var(--xb-fafbfc); transition: border-color .12s, background .12s; min-width: 0; }
 .filepick:hover { border-color: var(--xb-c3cad6); background: var(--xb-ffffff); }
 .filepick.chosen { border-style: solid; border-color: var(--danger); color: var(--text); background: var(--xb-ffffff); }
@@ -704,16 +701,16 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 @media (max-width: 1240px), (max-height: 680px) {
   .page.fit { height: auto; display: block; }
   .settings-grid { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
-  .settings-col, .settings-col.stack { grid-template-rows: none; }
+  .settings-col { grid-template-rows: none; }
+  /* copia de rezervă: pe un rând întreg, cele două panouri alăturate */
+  .settings-col:last-child { grid-column: 1 / -1; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
 }
-/* coloana din mijloc (asistenții AI) încape fără derulare doar pe ferestre înalte;
-   pe cele mai joase păstrăm cele trei coloane, dar pagina se derulează normal */
+/* pe ferestre joase păstrăm cele trei coloane, dar pagina se derulează normal */
 @media (max-height: 879px) {
   .page.fit { height: auto; display: block; }
-  .settings-col.stack { grid-template-rows: none; align-content: start; }
 }
 @media (max-width: 960px) {
-  .settings-grid { grid-template-columns: 1fr; }
+  .settings-grid, .settings-col:last-child { grid-template-columns: 1fr; }
 }
 
 /* ---------- jurnal: curățare ---------- */
@@ -902,6 +899,8 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 /* ---------- formularul de document: secțiuni numerotate ---------- */
 .dform { display: grid; gap: 16px; }
 .fgrid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+/* pasul „Etichete și acces”: etichetele primesc mai mult loc decât accesul */
+.fgrid2.tags-wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
 .fgrid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 14px; }
 .fgrid4 .span2 { grid-column: span 2; }
 .fgrid4 .span4 { grid-column: 1 / -1; }
@@ -1034,7 +1033,7 @@ a.plain:hover { color: var(--accent); text-decoration: underline; }
   .d-status { grid-area: status; }
   .d-files { grid-area: files; }
   .d-sub .chip { display: none; } /* pe telefon etichetele apar doar în detalii */
-  .dgrid, .fgrid2 { grid-template-columns: minmax(0, 1fr); }
+  .dgrid, .fgrid2, .fgrid2.tags-wide { grid-template-columns: minmax(0, 1fr); }
   .fgrid4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .fgrid4 .span2 { grid-column: 1 / -1; }
   .dpanel { padding: 14px; }
