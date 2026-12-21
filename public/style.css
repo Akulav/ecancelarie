@@ -901,9 +901,12 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 .fgrid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 /* pasul „Etichete și acces”: etichetele primesc mai mult loc decât accesul */
 .fgrid2.tags-wide { grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); }
-/* categoriile de etichete se așază în coloane (câte încap), fiecare categorie rămâne întreagă */
+/* categoriile de etichete se așază în coloane (câte încap) de înălțimi egale: o categorie lungă
+   continuă în coloana următoare; titlul rămâne lângă primele etichete, o etichetă nu se rupe în două */
 .pick-cols { columns: 320px; column-gap: 24px; }
-.pick-cols .pick-group { break-inside: avoid; margin-bottom: 12px; }
+.pick-cols .pick-group { margin-bottom: 12px; }
+.pick-cols .pick-group > div:first-child { break-after: avoid; }
+.pick-cols .pick button { break-inside: avoid; }
 /* coloana „Acces” e îngustă: subdiviziunile și persoanele una sub alta, cu liste mai înalte */
 .tags-wide .vis-cols, .tags-wide .choice-cards { grid-template-columns: minmax(0, 1fr); }
 .tags-wide .pickbox .scroll { max-height: 220px; }

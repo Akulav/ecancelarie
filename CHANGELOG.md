@@ -4,6 +4,12 @@ Modificările importante din e-Management ANSC. Formatul urmează [Keep a Change
 
 ## [Nelansat]
 
+## [2.0.6] - 2026-12-21
+
+### Corectat
+
+- **Document nou, pasul „Etichete și acces”:** o categorie cu foarte multe etichete nu mai lasă un gol mare sub prima coloană. O categorie lungă continuă acum în coloana următoare (titlul rămâne lângă primele etichete, nicio etichetă nu se rupe în două), așa că toate coloanele au aceeași înălțime.
+
 ## [2.0.5] - 2026-12-21
 
 ### Modificat
