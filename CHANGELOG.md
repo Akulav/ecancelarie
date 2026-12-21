@@ -4,6 +4,12 @@ Modificările importante din e-Management ANSC. Formatul urmează [Keep a Change
 
 ## [Nelansat]
 
+## [2.0.5] - 2026-12-21
+
+### Modificat
+
+- **Document nou / Modifică documentul:** fereastra ocupă aproape toată lățimea ecranului (până la 2000 px, cu o margine de 32 px pe fiecare parte). La pasul „Etichete și acces”, categoriile de etichete se așază în coloane, câte încap (3 pe un ecran Full HD, 2 pe un laptop de 1366 px), fiecare categorie rămânând întreagă, iar coloana „Acces” are o lățime fixă (340–420 px), cu opțiunile, subdiviziunile și persoanele una sub alta.
+
 ## [2.0.4] - 2026-12-21
 
 ### Modificat

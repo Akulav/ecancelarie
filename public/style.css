@@ -534,8 +534,8 @@ tr.off td { color: var(--muted); }
 .overlay { position: fixed; inset: 0; background: rgba(16,24,40,.45); display: grid; place-items: start center; padding: 40px 16px; overflow: auto; z-index: 50; }
 .modal { background: var(--xb-ffffff); border-radius: 14px; width: 100%; max-width: 560px; box-shadow: 0 20px 50px rgba(16,24,40,.25); }
 .modal.wide { max-width: 720px; }
-/* formularul de document: mai lat, ca etichetele multe să încapă pe mai puține rânduri */
-.modal.xl { max-width: 1260px; }
+/* formularul de document: aproape toată lățimea ferestrei, ca etichetele multe să încapă pe ecran */
+.modal.xl { max-width: min(2000px, calc(100vw - 64px)); }
 .section-title { font-size: 13px; font-weight: 700; text-transform: uppercase; letter-spacing: .4px; color: var(--muted); margin-bottom: 8px; }
 .drop { border: 2px dashed var(--border); border-radius: 10px; padding: 16px; text-align: center; background: var(--xb-fafbfc); }
 .drop.over { border-color: var(--accent); background: var(--accent-soft); }
@@ -900,7 +900,13 @@ label.field > .input-btn { display: flex; gap: 8px; align-items: center; font-si
 .dform { display: grid; gap: 16px; }
 .fgrid2 { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 /* pasul „Etichete și acces”: etichetele primesc mai mult loc decât accesul */
-.fgrid2.tags-wide { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
+.fgrid2.tags-wide { grid-template-columns: minmax(0, 1fr) minmax(340px, 420px); }
+/* categoriile de etichete se așază în coloane (câte încap), fiecare categorie rămâne întreagă */
+.pick-cols { columns: 320px; column-gap: 24px; }
+.pick-cols .pick-group { break-inside: avoid; margin-bottom: 12px; }
+/* coloana „Acces” e îngustă: subdiviziunile și persoanele una sub alta, cu liste mai înalte */
+.tags-wide .vis-cols, .tags-wide .choice-cards { grid-template-columns: minmax(0, 1fr); }
+.tags-wide .pickbox .scroll { max-height: 220px; }
 .fgrid4 { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0 14px; }
 .fgrid4 .span2 { grid-column: span 2; }
 .fgrid4 .span4 { grid-column: 1 / -1; }

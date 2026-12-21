@@ -825,11 +825,13 @@ const DocForm = {
             <section class="fsec">
               <div class="fsec-head"><span class="fnum"><Icon name="tag" /></span><div><h3>Etichete</h3><p>Ajută la găsirea documentului în listă</p></div><span v-if="form.tagIds.length" class="pill">{{ form.tagIds.length }}</span></div>
               <div v-if="!store.categories.length" class="muted small">Administratorul nu a definit încă nicio categorie.</div>
-              <div v-for="c in store.categories" :key="c.id" class="pick-group">
-                <div><i class="dot" :style="{ background: c.color }"></i>{{ c.name }}</div>
-                <div class="pick">
-                  <button v-for="t in c.tags" :key="t.id" type="button" :class="{ on: form.tagIds.includes(t.id) }" :style="tagStyle(c, t)" @click="toggle(form.tagIds, t.id)">{{ t.name }}</button>
-                  <span v-if="!c.tags.length" class="muted small">fără etichete</span>
+              <div class="pick-cols">
+                <div v-for="c in store.categories" :key="c.id" class="pick-group">
+                  <div><i class="dot" :style="{ background: c.color }"></i>{{ c.name }}</div>
+                  <div class="pick">
+                    <button v-for="t in c.tags" :key="t.id" type="button" :class="{ on: form.tagIds.includes(t.id) }" :style="tagStyle(c, t)" @click="toggle(form.tagIds, t.id)">{{ t.name }}</button>
+                    <span v-if="!c.tags.length" class="muted small">fără etichete</span>
+                  </div>
                 </div>
               </div>
             </section>
